@@ -4,31 +4,39 @@ import {
   type WorkspacePayload,
   type WorkspaceRecord,
 } from "@river/domain/workspace";
+import { useBlocker } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { saveWorkspaceRecord } from "~/server/workspace";
 
 export type EditorPayload = Extract<WorkspacePayload, { kind: "template" | "resume" }>;
 export type EditorRecord = Extract<WorkspaceRecord, { kind: "template" | "resume" }>;
+
+export type HistoryGroup = string | { id: string };
+
+function recordPayload(record: EditorRecord): EditorPayload {
+  return record.kind === "resume"
+    ? { kind: "resume", data: record.data }
+    : { kind: "template", data: record.data };
+}
+
 /** A single command history owns document changes; Tiptap field transactions identify their target. */
 export function useWorkspaceDraft(initial: EditorRecord, ownerId: string) {
-  const [payload, setPayload] = useState<EditorPayload>(
-    initial.kind === "template"
-      ? { kind: "template", data: initial.data }
-      : { kind: "resume", data: initial.data },
-  );
+  const [payload, setPayload] = useState(() => recordPayload(initial));
   const [revision, setRevision] = useState(initial.revision),
     [status, setStatus] = useState<"loading" | "saved" | "saving" | "unsaved" | "conflict">(
       "loading",
     ),
     [error, setError] = useState<string | null>(null),
-    [storageError, setStorageError] = useState<string | null>(null),
-    [, setHistoryVersion] = useState(0);
+    [storageError, setStorageError] = useState<string | null>(null);
+  const [initialSnapshot] = useState(() => JSON.stringify(payload));
   const current = useRef(payload),
+    currentJson = useRef(initialSnapshot),
     baseRevision = useRef(initial.revision),
-    saved = useRef(JSON.stringify(payload)),
+    saved = useRef(initialSnapshot),
+    recovery = useRef<string | null>(null),
     past = useRef<EditorPayload[]>([]),
     future = useRef<EditorPayload[]>([]),
-    lastGroup = useRef({ key: "", at: 0 }),
+    lastGroup = useRef<{ key: HistoryGroup; at: number }>({ key: "", at: 0 }),
     inflight = useRef<Promise<boolean> | null>(null),
     retry = useRef<{ serialized: string; revision: number; key: string } | null>(null),
     initialized = useRef(false);
@@ -51,9 +59,11 @@ export function useWorkspaceDraft(initial: EditorRecord, ownerId: string) {
         const parsed = parseWorkspacePayload(stored.payload);
         if (parsed.kind !== initial.kind) throw Error("Draft type changed");
         if (parsed.kind === "template" || parsed.kind === "resume") {
+          recovery.current = raw;
           current.current = parsed;
+          currentJson.current = JSON.stringify(parsed);
           setPayload(parsed);
-          if (JSON.stringify(parsed) !== saved.current) {
+          if (currentJson.current !== saved.current) {
             baseRevision.current = stored.revision;
             if (stored.revision !== initial.revision) {
               setError(
@@ -75,17 +85,19 @@ export function useWorkspaceDraft(initial: EditorRecord, ownerId: string) {
       setStatus("saved");
     }
   }, [initial.kind, initial.revision, storageKey]);
-  const remember = useCallback((next: EditorPayload) => {
+  const remember = useCallback((next: EditorPayload, serialized = JSON.stringify(next)) => {
     current.current = next;
+    currentJson.current = serialized;
     setPayload(next);
     setStatus((previous) => (previous === "conflict" ? previous : "unsaved"));
-    setHistoryVersion((value) => value + 1);
   }, []);
   const change = useCallback(
-    (update: (payload: EditorPayload) => EditorPayload, group = "") => {
+    (update: (payload: EditorPayload) => EditorPayload, group: HistoryGroup = "") => {
       const before = current.current,
         next = update(before);
-      if (JSON.stringify(before) === JSON.stringify(next)) return;
+      if (before === next) return;
+      const serialized = JSON.stringify(next);
+      if (currentJson.current === serialized) return;
       const now = Date.now();
       if (!group || lastGroup.current.key !== group || now - lastGroup.current.at > 900) {
         past.current.push(before);
@@ -93,7 +105,8 @@ export function useWorkspaceDraft(initial: EditorRecord, ownerId: string) {
       }
       lastGroup.current = { key: group, at: now };
       future.current = [];
-      remember(next);
+      remember(next, serialized);
+      return next;
     },
     [remember],
   );
@@ -114,12 +127,13 @@ export function useWorkspaceDraft(initial: EditorRecord, ownerId: string) {
     }
   }, [remember]);
   const flush = useCallback(async (): Promise<boolean> => {
-    if (inflight.current) {
+    while (inflight.current) {
       if (!(await inflight.current)) return false;
     }
     if (status === "loading" || status === "conflict") return false;
-    const serialized = JSON.stringify(current.current);
+    const serialized = currentJson.current;
     if (serialized === saved.current) {
+      setError(null);
       setStatus("saved");
       return true;
     }
@@ -146,11 +160,11 @@ export function useWorkspaceDraft(initial: EditorRecord, ownerId: string) {
         saved.current = serialized;
         retry.current = null;
         setError(null);
-        setStatus(JSON.stringify(current.current) === serialized ? "saved" : "unsaved");
+        setStatus(currentJson.current === serialized ? "saved" : "unsaved");
         return true;
-      } catch (error) {
+      } catch {
         setError(
-          error instanceof Error ? error.message : "Unable to save. Your edits remain in this tab.",
+          "Couldn’t save to River. Your edits are still in this tab. Check your connection and try again.",
         );
         setStatus("unsaved");
         return false;
@@ -161,13 +175,26 @@ export function useWorkspaceDraft(initial: EditorRecord, ownerId: string) {
     inflight.current = operation;
     return operation;
   }, [initial.id, status]);
+  const clearRecovery = useCallback(() => {
+    // A second tab may have written a more recent draft to this same key.
+    if (recovery.current && localStorage.getItem(storageKey) === recovery.current)
+      localStorage.removeItem(storageKey);
+    recovery.current = null;
+  }, [storageKey]);
   useEffect(() => {
     if (status === "loading") return;
     try {
-      localStorage.setItem(
-        storageKey,
-        JSON.stringify({ version: 1, revision: baseRevision.current, payload }),
-      );
+      if (status === "saved") {
+        clearRecovery();
+      } else if (status !== "saving") {
+        const raw = JSON.stringify({
+          version: 1,
+          revision: status === "conflict" ? baseRevision.current : revision,
+          payload,
+        });
+        if (raw !== recovery.current) localStorage.setItem(storageKey, raw);
+        recovery.current = raw;
+      }
     } catch {
       setStorageError(
         "Browser recovery storage is unavailable. Keep this tab open until the server confirms saving.",
@@ -176,10 +203,16 @@ export function useWorkspaceDraft(initial: EditorRecord, ownerId: string) {
     if (status !== "unsaved" || error) return;
     const timer = setTimeout(() => void flush(), 650);
     return () => clearTimeout(timer);
-  }, [payload, status, error, storageKey, flush]);
+  }, [payload, status, revision, error, storageKey, flush, clearRecovery]);
+  // Client-side links bypass beforeunload. Persist first, and stay if saving failed or more edits arrived.
+  useBlocker({
+    disabled: status === "saved" || status === "loading",
+    enableBeforeUnload: false,
+    shouldBlockFn: async () => !(await flush()) || currentJson.current !== saved.current,
+  });
   useEffect(() => {
     const guard = (event: BeforeUnloadEvent) => {
-      if (JSON.stringify(current.current) !== saved.current) {
+      if (inflight.current || currentJson.current !== saved.current) {
         event.preventDefault();
         event.returnValue = "";
       }
@@ -200,17 +233,34 @@ export function useWorkspaceDraft(initial: EditorRecord, ownerId: string) {
     canRedo: future.current.length > 0,
     flush,
     retry: () => {
-      setError(null);
+      if (status !== "conflict") setError(null);
       return flush();
     },
-    discardRecovery: () => {
-      // The explicit discard action must bypass the ordinary unsaved-navigation guard.
-      saved.current = JSON.stringify(current.current);
+    finishCopy: (snapshot: EditorPayload) => {
+      if (current.current !== snapshot || inflight.current) return false;
       try {
-        localStorage.removeItem(storageKey);
-      } finally {
-        window.location.reload();
+        clearRecovery();
+      } catch {
+        // The copy is safe on the server even if the browser cannot clear local storage.
       }
+      saved.current = currentJson.current;
+      return true;
+    },
+    acceptRevision: (record: EditorRecord) => {
+      if (record.id !== initial.id || record.kind !== initial.kind || inflight.current) return;
+      const next = recordPayload(record);
+      const serialized = JSON.stringify(next);
+      if (serialized !== currentJson.current) past.current.push(current.current);
+      lastGroup.current = { key: "", at: 0 };
+      future.current = [];
+      retry.current = null;
+      saved.current = serialized;
+      baseRevision.current = record.revision;
+      setRevision(record.revision);
+      remember(next, serialized);
+      setStatus("saved");
+      setError(null);
+      return next;
     },
   };
 }

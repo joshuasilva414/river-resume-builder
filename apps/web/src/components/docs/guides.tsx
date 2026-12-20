@@ -24,9 +24,23 @@ export const guides = [
         title: "Choose a visual template",
         body: (
           <p>
-            Open Templates and choose the editorial starter or a blank structure. Select Use
-            template to capture its current layout in a new résumé. Choose a job target to retain
-            the description used for suggestions and scoring.
+            Open Résumés and select New résumé. Enter a name and choose a template. If you have no
+            templates, River adds the Editorial starter. To tailor your résumé to a saved posting,
+            open it in Job targets and select Create résumé.
+          </p>
+        ),
+      },
+      {
+        id: "draft",
+        title: "Start with saved content",
+        body: (
+          <p>
+            With no block selected, choose Suggest a draft in Saved content. River uses your
+            library, facts, and any linked job to suggest entries for empty standard sections.
+            Choose contact details, a summary, entries, and skills. Expand an entry’s bullet count
+            to choose individual bullets. Check the PDF and select Use draft. You can undo the
+            entire addition in one step. This runs locally without AI. For custom sections, insert
+            items from Library or Facts and review the field matches.
           </p>
         ),
       },
@@ -35,9 +49,11 @@ export const guides = [
         title: "Fill the document",
         body: (
           <p>
-            Click a block to select it. Double-click, Enter, or F2 starts editing. Escape finishes
-            editing. Plus buttons create blank entries. Use the side panel to insert facts or
-            reusable content. Mapping preserves values that do not fit the selected template.
+            Click an empty field to start typing. Double-click existing text to edit it in place.
+            Use the floating controls to format text or edit a link. Press Tab to move to the next
+            field or Escape to finish. Use the plus buttons to add an entry. Inside a bullet or
+            skill, press Enter to split the item at your cursor. Press Backspace on an empty item to
+            return to the previous one. Shift+Enter adds a line within a bullet.
           </p>
         ),
       },
@@ -46,9 +62,8 @@ export const guides = [
         title: "Save and export",
         body: (
           <p>
-            Wait for Saved. Open PDF preview to inspect actual pagination. Save a named version or
-            export from Versions &amp; exports. A download becomes available after the exact PDF is
-            retained privately.
+            Open PDF preview to check page breaks. Choose Export PDF, then Save and download. To
+            download the same file later, open Versions and downloads and select Saved PDFs.
           </p>
         ),
       },
@@ -126,9 +141,11 @@ export const guides = [
         title: "Correct the import preview",
         body: (
           <p>
-            Choose Suggest facts to request AI extraction, or add facts manually. Edit types,
-            values, labels and contexts. Exclude unwanted facts, then add the included facts
-            together. Saving originals and extracted text in Sources is optional.
+            Choose Bullets, Skills, or Text and select Preview lines to create one fact per nonempty
+            line in your browser. Import up to 500 lines at once. You can also add facts manually or
+            choose Propose facts with AI. Edit individual facts, assign a context to your selection,
+            then select Add to Fact Bank. Clear the Sources checkbox to skip saving the original
+            document and extracted text.
           </p>
         ),
       },
@@ -178,8 +195,8 @@ export const guides = [
         title: "Apply changes explicitly",
         body: (
           <p>
-            A résumé keeps the template version captured when it was created. Use Apply latest
-            layout to adopt changes. Compatible fields map by semantic key and type; map unmatched
+            A résumé keeps the template version captured when it was created. Use Apply layout
+            changes to adopt updates. River matches compatible fields by key and type. Map unmatched
             fields explicitly. Unused values remain available. Applying a layout preserves entry
             counts and field values.
           </p>
@@ -198,10 +215,22 @@ export const guides = [
         title: "Selection and editing",
         body: (
           <p>
-            Single-click selects. Double-click, Enter, or F2 edits. Escape ends editing or cancels
-            dragging. Delete and Backspace remove the selection when you are not typing.
-            Command/Control Z undoes; Command/Control Shift Z redoes. Text editing keeps native
-            cursor behavior.
+            Click to select a block. Click a selected field again, or press Enter or F2 to edit. Tab
+            and Shift+Tab move between fields. Use Command or Control with B for bold, I for italic,
+            and K for links. Alt+F10 focuses the floating controls. Escape finishes editing. While
+            outside a field, press ? for the shortcut list. Focus mode hides both side panels.
+          </p>
+        ),
+      },
+      {
+        id: "lists",
+        title: "Write bullets and skills",
+        body: (
+          <p>
+            Enter splits an item at the cursor. In a bullet, Shift+Enter starts a new line in the
+            same item. Press Enter on a blank item to finish the list. Paste several lines into an
+            empty bullet to create separate bullets. Skills also accept comma-separated lists. To
+            replace an existing item with a list, select all its text before pasting.
           </p>
         ),
       },
@@ -211,9 +240,11 @@ export const guides = [
         body: (
           <p>
             Drag the block handle. A moving preview and blue insertion line show the target.
-            Sections, entries, and bullet lists reorder among their siblings. Use move controls for
-            keyboard access. Reparenting is an explicit template action. Drag an area across the
-            template canvas to select multiple fields.
+            Sections, entries, bullets, and skills move among their siblings. With the block
+            selected on the page, use Alt+Up or Alt+Down to move it. Command+D or Control+D
+            duplicates an entry or list item. Shift+click selects multiple blocks. Delete or
+            Backspace removes a selection. In the template editor, use Select area to choose several
+            fields at once.
           </p>
         ),
       },
@@ -222,10 +253,10 @@ export const guides = [
         title: "Autosave and conflicts",
         body: (
           <p>
-            Incomplete drafts autosave. The header shows pending, saved, storage, and conflict
-            states. A browser recovery copy protects interrupted work. If another session changed
-            the draft, reload the saved version or save your local work as a separate copy. Undo
-            history is limited to the current editing session.
+            Incomplete drafts autosave. To save immediately, press Command+S or Control+S. If
+            another tab changes the same résumé, select Compare changes. Choose Save a separate copy
+            to keep both drafts, or Use saved draft to load the other tab’s changes. Undo history
+            lasts for the current editing session.
           </p>
         ),
       },
@@ -242,9 +273,12 @@ export const guides = [
         title: "Canvas and PDF preview",
         body: (
           <p>
-            The editable canvas approximates the document. PDF preview shows the actual
-            browser-generated pages. Preview refresh is debounced; the last successful preview
-            remains visible while a newer version renders. Check its freshness before exporting.
+            Choose Page fit below the résumé to see the actual page count while editing. Click a
+            page to find its first field. The count updates when you pause typing. Select a field on
+            the canvas, then open PDF preview to see where it prints. Use the arrow keys to turn
+            pages. Choose Links to review the addresses embedded in the PDF. Select words within one
+            field and choose Edit to return to those words. If the PDF text check fails, use the
+            Edit button when available to locate the affected text.
           </p>
         ),
       },
@@ -253,10 +287,11 @@ export const guides = [
         title: "Immutable versions and exports",
         body: (
           <p>
-            Name a saved version to capture a draft revision. Restoring it creates a new draft
-            revision. Export freezes the saved inputs, generates a PDF in a browser worker, checks
-            text completeness and reading order, then uploads those exact bytes. Failed uploads
-            retain the generated file for retry while the panel remains open.
+            In Versions and downloads, name a version and select Save version. Choose Compare to
+            check the differences before restoring it as a new draft revision. When you export,
+            River checks the PDF text and reading order and saves the exact file you download. If
+            the upload fails, reopen Export PDF in the same tab and choose Retry PDF upload. The
+            retry uses the original file, even if you edited the draft afterward.
           </p>
         ),
       },
@@ -266,9 +301,9 @@ export const guides = [
         body: (
           <p>
             Missing values and layout warnings do not block export. Rendering failures or detected
-            text loss prevent successful export. Optional scoring failures never block export.
-            Retained PDFs can be downloaded on smaller screens; editing requires a desktop-sized
-            workspace.
+            text loss prevent successful export. Optional scoring failures never block export. On
+            smaller screens, open Versions and downloads to download a saved PDF. Use a
+            desktop-sized screen to edit.
           </p>
         ),
       },
@@ -285,10 +320,11 @@ export const guides = [
         title: "Request a suggestion",
         body: (
           <p>
-            Hover reveals controls. Click the suggestion control, then explicitly request wording or
-            library alternatives. Choose facts to use as context. Review before and after. Applying
-            changes one target and creates one undo step. A changed target or selected job
-            invalidates the preview.
+            Select a block and choose Suggestions. Find library alternatives checks your saved
+            content without an AI call. For AI wording, use Include facts to search by value or
+            context. Job picks appear first. Choose Suggest wording to send the block, linked job,
+            and any facts you checked. Preview the change before applying it. You can undo it in one
+            step. Changing the block or job invalidates the preview.
           </p>
         ),
       },
@@ -297,9 +333,11 @@ export const guides = [
         title: "Résumé and template scores",
         body: (
           <p>
-            Résumé scoring uses checked PDF text and the captured job description. Template scoring
-            uses three editable fictional résumé/job pairs. Fill or map custom fields and review
-            each sample first. Fictional samples never enter Fact Bank.
+            Open Scorecard to check the PDF text and job description against the scoring limits. Use
+            Job target to link a job to your résumé. If you edit a posting, select Refresh from job
+            to update the résumé’s copy. Template scoring uses three editable fictional résumé and
+            job pairs. Fill or map custom fields and review each sample first. Fictional samples
+            never enter Fact Bank.
           </p>
         ),
       },
@@ -339,9 +377,16 @@ export const guides = [
         title: "Job targets",
         body: (
           <p>
-            Save the posting text and select candidate facts. Shared keyword terms help locate
-            relevant facts without assessing qualifications. Earlier posting descriptions remain
-            readable. Existing résumés keep their captured description when a job target changes.
+            Choose Add job target, paste a direct HTTPS posting link and select Import from URL.
+            River reads public job data from supported boards including Ashby, Greenhouse and Lever.
+            Review the role, company, location and description before saving. If the site requires a
+            login or blocks imports, enter the details manually. River ranks facts locally as you
+            edit the role and description. Expand repeated entries to choose the right context.
+            After saving, you can choose Refine with AI to send the posting and up to 30 distinct
+            local matches to your default AI provider. You control which facts are selected. Use
+            Selected to review your choices. In the résumé editor, open Facts and choose Job picks
+            to find those facts. Choose a section, select facts, and review the field mapping before
+            you insert them. Later changes to the job or its facts leave the résumé’s copies intact.
           </p>
         ),
       },

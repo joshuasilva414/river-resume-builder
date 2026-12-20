@@ -1,42 +1,50 @@
 import {
   blankValue,
-  type CandidateFact,
-  candidateFactSchema,
   contentFromFacts,
   type FactContext,
+  factContextSchema,
   newIdentity,
   valueKindSchema,
-  valueSpans,
 } from "@river/domain/workspace";
-import { MoreHorizontal, Plus, X } from "lucide-react";
-import { useState } from "react";
+import { MoreHorizontal, Plus } from "lucide-react";
+import { useMemo, useState } from "react";
 import { Button } from "~/components/ui/button";
-import { useRecordCommands, useRecords } from "./queries";
-import { inputClass, ValueInput, ValueText } from "./value-input";
+import { type FactDraft, FactEditor } from "./fact-editor";
+import { useFactIndex, useRecordCommands, useRecords } from "./queries";
+import { SelectFacts } from "./select-facts";
+import { inputClass, ValueText } from "./value-input";
 
 export default function FactBank() {
-  const facts = useRecords("fact"),
-    contexts = useRecords("context"),
+  const { facts, index } = useFactIndex();
+  const contexts = useRecords("context"),
     commands = useRecordCommands();
   const [query, setQuery] = useState(""),
     [kind, setKind] = useState(""),
     [selected, setSelected] = useState<string[]>([]),
-    [editing, setEditing] = useState<{ fact: CandidateFact; revision: number } | null>(null),
+    [editing, setEditing] = useState<FactDraft | null>(null),
     [context, setContext] = useState<{ data: FactContext; revision: number } | null>(null),
     [failure, setFailure] = useState<string | null>(null);
-  const factRows = facts.data?.filter((row) => row.kind === "fact") ?? [],
-    contextRows = contexts.data?.filter((row) => row.kind === "context") ?? [];
-  const visible = factRows.filter(
-    (row) =>
-      (!kind || row.data.value.kind === kind) &&
-      `${row.data.label} ${valueSpans(row.data.value)
-        .map((span) => span.text)
-        .join(
-          "",
-        )} ${contextRows.find((context) => context.id === row.data.contextId)?.data.label ?? ""}`
-        .toLowerCase()
-        .includes(query.toLowerCase()),
+  const factRows = facts.data ?? [];
+  const contextRows = contexts.data ?? [];
+  const labels = useMemo(
+    () => new Map(contexts.data?.map((row) => [row.id, row.data.label.toLowerCase()])),
+    [contexts.data],
   );
+  const search = query.trim().toLowerCase();
+  const groups = useMemo(() => {
+    const rows = new Map<string | null, typeof factRows>();
+    for (const { row, text } of index) {
+      if (kind && row.data.value.kind !== kind) continue;
+      const id = row.data.contextId;
+      if (!text.includes(search) && !(id && labels.get(id)?.includes(search))) continue;
+      const group = rows.get(id);
+      if (group) group.push(row);
+      else rows.set(id, [row]);
+    }
+    return rows;
+  }, [index, kind, search, labels]);
+  const selectedIds = new Set(selected);
+  const [savedContent, setSavedContent] = useState(false);
   const newFact = () => {
     const id = newIdentity();
     setEditing({
@@ -50,23 +58,6 @@ export default function FactBank() {
         sourceId: null,
       },
     });
-  };
-  const saveFact = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!editing) return;
-    try {
-      const data = candidateFactSchema.parse(editing.fact);
-      await commands.save.mutateAsync({
-        id: data.id,
-        revision: editing.revision,
-        idempotencyKey: newIdentity(),
-        payload: { kind: "fact", data },
-      });
-      setEditing(null);
-      setFailure(null);
-    } catch (error) {
-      setFailure(error instanceof Error ? error.message : "Unable to save fact.");
-    }
   };
   return (
     <div className="flex flex-col gap-7 p-5 lg:p-10">
@@ -95,6 +86,7 @@ export default function FactBank() {
       <div className="flex flex-wrap items-center gap-3">
         <input
           className={`${inputClass} min-w-48 flex-1 !w-auto`}
+          type="search"
           aria-label="Search facts"
           placeholder="Search facts, employers, projects…"
           value={query}
@@ -111,6 +103,12 @@ export default function FactBank() {
             <option key={type}>{type}</option>
           ))}
         </select>
+        <SelectFacts
+          visible={Array.from(groups.values()).flatMap((rows) => rows.map((row) => row.id))}
+          selected={selectedIds}
+          onChange={setSelected}
+          limit={1000}
+        />
         <Button
           variant="ghost"
           onClick={() =>
@@ -120,6 +118,15 @@ export default function FactBank() {
           + New context
         </Button>
       </div>
+      {savedContent && (
+        <p role="status" className="text-sm">
+          Saved to your{" "}
+          <a href="/content" className="text-primary underline">
+            content library
+          </a>
+          .
+        </p>
+      )}
       {context && (
         <form
           className="flex flex-wrap items-end gap-3 border p-4"
@@ -155,18 +162,16 @@ export default function FactBank() {
               className={inputClass}
               value={context.data.kind}
               onChange={(event) => {
-                const type = event.target.value;
-                if (
-                  type === "custom" ||
-                  type === "employment" ||
-                  type === "project" ||
-                  type === "profile" ||
-                  type === "education"
-                )
-                  setContext({ ...context, data: { ...context.data, kind: type } });
+                setContext({
+                  ...context,
+                  data: {
+                    ...context.data,
+                    kind: factContextSchema.shape.kind.parse(event.target.value),
+                  },
+                });
               }}
             >
-              {["employment", "project", "education", "profile", "custom"].map((type) => (
+              {factContextSchema.shape.kind.options.map((type) => (
                 <option key={type}>{type}</option>
               ))}
             </select>
@@ -202,8 +207,8 @@ export default function FactBank() {
       )}
       <div className="flex flex-col gap-8 xl:flex-row">
         <div className="min-w-0 flex-1">
-          {facts.isPending && <p role="status">Loading facts…</p>}
-          {!facts.isPending && factRows.length === 0 && (
+          {(facts.isPending || contexts.isPending) && <p role="status">Loading facts…</p>}
+          {facts.isSuccess && factRows.length === 0 && (
             <div className="py-16">
               <h2 className="font-serif font-normal text-3xl">Start with what you know.</h2>
               <p className="mt-3 max-w-lg text-muted-foreground">
@@ -215,19 +220,40 @@ export default function FactBank() {
               </Button>
             </div>
           )}
+          {factRows.length > 0 && groups.size === 0 && (
+            <div className="space-y-4 py-10 text-center">
+              <p role="status" className="font-serif text-2xl">
+                No matching facts
+              </p>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setKind("");
+                  setQuery("");
+                }}
+              >
+                Clear filters
+              </Button>
+            </div>
+          )}
           {[
             ...contextRows.map((row) => ({ id: row.id, label: row.data.label, row })),
             { id: null, label: "Ungrouped", row: null },
           ].map((group) => {
-            const rows = visible.filter((row) => row.data.contextId === group.id);
+            const rows = groups.get(group.id) ?? [];
             if (!rows.length && !group.row) return null;
-            if (!rows.length && query) return null;
+            if (!rows.length && (search || kind)) return null;
             return (
-              <section key={group.id ?? "ungrouped"} className="mb-8">
+              <section
+                key={group.id ?? "ungrouped"}
+                className="mb-6 [content-visibility:auto] [contain-intrinsic-size:auto_500px]"
+              >
                 <div className="flex items-center justify-between border-b py-4">
                   <h2 className="font-serif font-normal text-2xl">{group.label}</h2>
                   <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                    <span>{rows.length} facts</span>
+                    <span>
+                      {rows.length} {rows.length === 1 ? "fact" : "facts"}
+                    </span>
                     {group.row && (
                       <Button
                         size="icon"
@@ -245,12 +271,13 @@ export default function FactBank() {
                 {rows.map((row) => (
                   <div
                     key={row.id}
-                    className={`flex items-center gap-3.5 border-b px-3 py-4.5 ${selected.includes(row.id) ? "bg-accent" : ""}`}
+                    className={`flex items-center gap-3 border-b px-2 py-3 hover:bg-muted/50 ${selectedIds.has(row.id) ? "bg-accent" : ""}`}
                   >
                     <input
                       type="checkbox"
                       aria-label={`Select ${row.data.label}`}
-                      checked={selected.includes(row.id)}
+                      checked={selectedIds.has(row.id)}
+                      disabled={selectedIds.size >= 1000 && !selectedIds.has(row.id)}
                       onChange={(event) =>
                         setSelected((ids) =>
                           event.target.checked
@@ -262,12 +289,10 @@ export default function FactBank() {
                     <button
                       type="button"
                       className="flex min-w-0 flex-1 flex-col gap-1.5 text-left"
-                      onClick={() =>
-                        setEditing({ fact: structuredClone(row.data), revision: row.revision })
-                      }
+                      onClick={() => setEditing({ fact: row.data, revision: row.revision })}
                     >
                       <span className="text-xs text-muted-foreground">{row.data.label}</span>
-                      <span className="text-[15px] leading-5.5">
+                      <span className="text-[15px] leading-5.5 [overflow-wrap:anywhere]">
                         <ValueText value={row.data.value} />
                       </span>
                     </button>
@@ -278,9 +303,7 @@ export default function FactBank() {
                       size="icon"
                       variant="ghost"
                       aria-label={`Edit ${row.data.label}`}
-                      onClick={() =>
-                        setEditing({ fact: structuredClone(row.data), revision: row.revision })
-                      }
+                      onClick={() => setEditing({ fact: row.data, revision: row.revision })}
                     >
                       <MoreHorizontal />
                     </Button>
@@ -290,15 +313,18 @@ export default function FactBank() {
             );
           })}
           {selected.length > 0 && (
-            <div className="sticky bottom-0 flex items-center justify-between gap-3 border-t bg-background py-4">
+            <div className="sticky bottom-0 flex flex-wrap items-center gap-3 border-t bg-background py-4">
               <span className="text-sm">{selected.length} selected</span>
+              <Button variant="ghost" size="sm" className="mr-auto" onClick={() => setSelected([])}>
+                Clear selection
+              </Button>
               <Button
                 variant="outline"
                 disabled={commands.save.isPending}
                 onClick={async () => {
                   try {
                     const chosen = factRows
-                      .filter((row) => selected.includes(row.id))
+                      .filter((row) => selectedIds.has(row.id))
                       .map((row) => row.data);
                     const name =
                       chosen.length === 1 ? (chosen[0]?.label ?? "Saved content") : "Saved facts";
@@ -317,6 +343,8 @@ export default function FactBank() {
                       },
                     });
                     setSelected([]);
+                    setSavedContent(true);
+                    setFailure(null);
                   } catch (error) {
                     setFailure(error instanceof Error ? error.message : "Unable to save content.");
                   }
@@ -328,120 +356,12 @@ export default function FactBank() {
           )}
         </div>
         {editing && (
-          <form
-            className="flex w-full shrink-0 flex-col gap-5 border-l pl-6 xl:w-80"
-            onSubmit={saveFact}
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs uppercase text-muted-foreground">
-                {editing.revision ? "Selected fact" : "New fact"}
-              </span>
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                aria-label="Close fact editor"
-                onClick={() => setEditing(null)}
-              >
-                <X />
-              </Button>
-            </div>
-            <h2 className="font-serif font-normal text-3xl">{editing.fact.label || "New fact"}</h2>
-            <label className="text-sm">
-              Label
-              <input
-                required
-                className={inputClass}
-                value={editing.fact.label}
-                onChange={(event) =>
-                  setEditing({
-                    ...editing,
-                    fact: {
-                      ...editing.fact,
-                      label: event.target.value,
-                      key: editing.revision
-                        ? editing.fact.key
-                        : event.target.value.toLowerCase().replace(/\W+/g, "-") || "detail",
-                    },
-                  })
-                }
-              />
-            </label>
-            <label className="text-sm">
-              Type
-              <select
-                className={inputClass}
-                value={editing.fact.value.kind}
-                onChange={(event) =>
-                  setEditing({
-                    ...editing,
-                    fact: {
-                      ...editing.fact,
-                      value: blankValue(valueKindSchema.parse(event.target.value)),
-                    },
-                  })
-                }
-              >
-                {valueKindSchema.options.map((type) => (
-                  <option key={type}>{type}</option>
-                ))}
-              </select>
-            </label>
-            <label className="text-sm">
-              Context
-              <select
-                className={inputClass}
-                value={editing.fact.contextId ?? ""}
-                onChange={(event) =>
-                  setEditing({
-                    ...editing,
-                    fact: { ...editing.fact, contextId: event.target.value || null },
-                  })
-                }
-              >
-                <option value="">Ungrouped</option>
-                {contextRows.map((context) => (
-                  <option key={context.id} value={context.id}>
-                    {context.data.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <div className="text-sm">
-              <p className="mb-2">Value</p>
-              <ValueInput
-                value={editing.fact.value}
-                onChange={(value) => setEditing({ ...editing, fact: { ...editing.fact, value } })}
-              />
-            </div>
-            <p className="text-xs leading-5 text-muted-foreground">
-              Changes affect this fact. Existing content and résumés keep their copies.
-            </p>
-            <Button type="submit" disabled={commands.save.isPending}>
-              {commands.save.isPending ? "Saving…" : "Save fact"}
-            </Button>
-            {editing.revision > 0 && (
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={async () => {
-                  try {
-                    await commands.remove.mutateAsync({
-                      id: editing.fact.id,
-                      revision: editing.revision,
-                      kind: "fact",
-                    });
-                    setSelected((ids) => ids.filter((id) => id !== editing.fact.id));
-                    setEditing(null);
-                  } catch (error) {
-                    setFailure(error instanceof Error ? error.message : "Unable to remove fact.");
-                  }
-                }}
-              >
-                Remove fact
-              </Button>
-            )}
-          </form>
+          <FactEditor
+            initial={editing}
+            contexts={contextRows.map((row) => row.data)}
+            close={() => setEditing(null)}
+            removed={(id) => setSelected((ids) => ids.filter((other) => other !== id))}
+          />
         )}
       </div>
     </div>

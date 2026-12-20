@@ -12,7 +12,7 @@ import {
   type WorkspaceRecord,
 } from "@river/domain/workspace";
 import { and, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
-import { conditionGuard, createCommands, type Guard, type Write } from "./commands";
+import { conditionGuard, createCommands, type Guard, insertGroups, type Write } from "./commands";
 import type { Database } from "./index";
 import { sources } from "./schema";
 import {
@@ -130,6 +130,38 @@ export function createWorkspaceRepository(db: Database) {
     return guards;
   };
   return {
+    // Lists only need metadata. Reading the JSON column also decodes the entire document.
+    async listDocumentSummaries(ownerId: string, kind: "template" | "resume") {
+      return db
+        .select({
+          id: records.id,
+          name: records.name,
+          revision: records.revision,
+          updatedAt: records.updatedAt,
+        })
+        .from(records)
+        .where(and(eq(records.ownerId, ownerId), eq(records.kind, kind), isNull(records.deletedAt)))
+        .orderBy(desc(records.updatedAt), records.id);
+    },
+    async listVersionSummaries(ownerId: string, resumeId: string) {
+      return db
+        .select({
+          id: records.id,
+          name: records.name,
+          createdAt: records.createdAt,
+          draftRevision: sql<number>`json_extract(${records.payload}, '$.data.draftRevision')`,
+        })
+        .from(records)
+        .where(
+          and(
+            eq(records.ownerId, ownerId),
+            eq(records.kind, "version"),
+            isNull(records.deletedAt),
+            sql`json_extract(${records.payload}, '$.data.resumeId') = ${resumeId}`,
+          ),
+        )
+        .orderBy(desc(records.createdAt), records.id);
+    },
     async listWorkspaceRecords(ownerId: string, kind?: RecordKind) {
       const rows = await db
         .select()
@@ -265,14 +297,17 @@ export function createWorkspaceRepository(db: Database) {
       });
     },
     async listWorkspaceTrash(ownerId: string) {
-      return (
-        await db
-          .select()
-          .from(records)
-          .where(and(eq(records.ownerId, ownerId), isNotNull(records.deletedAt)))
-          .orderBy(desc(records.updatedAt))
-          .limit(500)
-      ).map(view);
+      return db
+        .select({
+          id: records.id,
+          name: records.name,
+          kind: records.kind,
+          revision: records.revision,
+          deletedAt: records.deletedAt,
+        })
+        .from(records)
+        .where(and(eq(records.ownerId, ownerId), isNotNull(records.deletedAt)))
+        .orderBy(desc(records.deletedAt), records.id);
     },
     async restoreWorkspaceRecord(actor: Principal, input: DeleteRecord) {
       return commands.commit(actor, "workspace.restore", input.idempotencyKey, input, async () => {
@@ -341,28 +376,30 @@ export function createWorkspaceRepository(db: Database) {
             ),
             writes: Write[] = [],
             now = Date.now();
-          for (const { id, payload } of payloads) {
+          for (const group of insertGroups(payloads)) {
             writes.push(
-              db.insert(records).values({
-                id,
-                ownerId: actor.ownerId,
-                kind: payload.kind,
-                name: recordName(payload),
-                revision: 1,
-                payload,
-                createdAt: now,
-                updatedAt: now,
-              }),
-            );
-            writes.push(
-              db.insert(revisions).values({
-                id: newId(),
-                recordId: id,
-                revision: 1,
-                payload,
-                actorId: actor.id,
-                createdAt: now,
-              }),
+              db.insert(records).values(
+                group.map(({ id, payload }) => ({
+                  id,
+                  ownerId: actor.ownerId,
+                  kind: payload.kind,
+                  name: recordName(payload),
+                  revision: 1,
+                  payload,
+                  createdAt: now,
+                  updatedAt: now,
+                })),
+              ),
+              db.insert(revisions).values(
+                group.map(({ id, payload }) => ({
+                  id: newId(),
+                  recordId: id,
+                  revision: 1,
+                  payload,
+                  actorId: actor.id,
+                  createdAt: now,
+                })),
+              ),
             );
           }
           return {

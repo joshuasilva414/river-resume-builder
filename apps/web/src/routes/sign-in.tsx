@@ -11,16 +11,36 @@ import { Input } from "~/components/ui/input";
 import { authClient } from "~/lib/auth-client";
 import { getSession } from "~/server/functions";
 
+type DocumentSearch = { resume?: string; template?: string };
+
+// Carry a document identifier through sign-in. The destination always belongs to River.
+function documentSearch(search: Record<string, unknown>): DocumentSearch {
+  const id = /^[a-zA-Z0-9_-]{1,160}$/;
+  if (typeof search.resume === "string" && id.test(search.resume)) return { resume: search.resume };
+  if (typeof search.template === "string" && id.test(search.template))
+    return { template: search.template };
+  return {};
+}
+
+function destination({ resume, template }: DocumentSearch) {
+  if (resume) return `/resumes/${resume}`;
+  if (template) return `/templates/${template}`;
+  return "/";
+}
+
 export const Route = createFileRoute("/sign-in")({
-  beforeLoad: async () => {
+  validateSearch: documentSearch,
+  beforeLoad: async ({ search }) => {
     const data = await getSession();
-    if (data.user) throw redirect({ to: "/" });
+    if (data.user) throw redirect({ href: destination(search) });
     return data;
   },
   component: SignIn,
 });
 function SignIn() {
   const { githubEnabled } = Route.useRouteContext();
+  const search = Route.useSearch();
+  const callbackURL = destination(search);
   const [mode, setMode] = useState<"sign-in" | "create" | "recover">("sign-in");
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState(false);
@@ -32,7 +52,7 @@ function SignIn() {
       try {
         const result =
           mode === "create"
-            ? await authClient.signUp.email({ ...value, name: value.name.trim(), callbackURL: "/" })
+            ? await authClient.signUp.email({ ...value, name: value.name.trim(), callbackURL })
             : mode === "recover"
               ? await authClient.requestPasswordReset({
                   email: value.email,
@@ -44,7 +64,7 @@ function SignIn() {
           setMessage(result.error.message ?? "Unable to sign in. Please try again.");
           return;
         }
-        if (mode === "sign-in") window.location.assign("/");
+        if (mode === "sign-in") window.location.assign(callbackURL);
         else
           setMessage(
             mode === "create"
@@ -79,13 +99,17 @@ function SignIn() {
                 ? "Use your invited email address to create your private workspace."
                 : mode === "recover"
                   ? "Enter your account email to request a password reset link."
-                  : "Sign in to continue tailoring your résumés."}
+                  : search.resume
+                    ? "Sign in to open your résumé."
+                    : search.template
+                      ? "Sign in to open your template."
+                      : "Sign in to continue tailoring your résumés."}
             </p>
           </div>
           {githubEnabled && mode === "sign-in" && (
             <Button
               variant="outline"
-              onClick={() => authClient.signIn.social({ provider: "github", callbackURL: "/" })}
+              onClick={() => authClient.signIn.social({ provider: "github", callbackURL })}
             >
               Continue with GitHub
             </Button>

@@ -3,9 +3,21 @@ import { createServerFn } from "@tanstack/react-start";
 import { getRequestHeaders } from "@tanstack/react-start/server";
 import { z } from "zod";
 import { bindings } from "./env";
-import { execute } from "./services";
+import { importJobPosting } from "./import-job";
+import { attempt, execute } from "./services";
 import { saveJobTarget, searchWorkspaceJobs } from "./workspace-job-commands";
 import { suggestJobFacts } from "./workspace-job-matching";
+export const previewJobPosting = createServerFn({ method: "POST" })
+  .validator((input: unknown) => z.string().trim().min(1).max(2048).parse(input))
+  .handler(({ data }) =>
+    execute(
+      bindings(),
+      getRequestHeaders(),
+      attempt(() => importJobPosting(data)),
+      "jobs:write",
+    ),
+  );
+
 export const requestJobFactMatches = createServerFn({ method: "POST" })
   .validator((input: unknown) => jobMatchRequestSchema.parse(input))
   .handler(({ data }) =>

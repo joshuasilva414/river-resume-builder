@@ -84,12 +84,20 @@ it("imports facts and contexts atomically and rejects foreign source or context 
   ).rejects.toMatchObject({ code: "Conflict" });
   expect(await repository.listWorkspaceRecords(actor.ownerId)).toHaveLength(0);
   const own = newId();
-  await repository.importWorkspaceFacts(actor, {
+  const batch = {
     idempotencyKey: newId(),
-    contexts: [{ id: own, label: "Profile", kind: "profile" }],
-    facts: Array.from({ length: 50 }, () => ({ ...value.data, id: newId(), contextId: own })),
-  });
-  expect(await repository.listWorkspaceRecords(actor.ownerId, "fact")).toHaveLength(50);
+    contexts: [{ id: own, label: "Profile", kind: "profile" as const }],
+    facts: Array.from({ length: 500 }, () => ({ ...value.data, id: newId(), contextId: own })),
+  };
+  const receipt = await repository.importWorkspaceFacts(actor, batch);
+  expect(await repository.importWorkspaceFacts(actor, batch)).toEqual(receipt);
+  expect(await repository.listWorkspaceRecords(actor.ownerId, "fact")).toHaveLength(500);
+  const { results } = await env.DB.prepare(
+    "SELECT count(*) AS total FROM audit WHERE actor_id = ? AND command = 'workspace.import-facts'",
+  )
+    .bind(actor.id)
+    .all();
+  expect(results).toEqual([{ total: 501 }]);
   await expect(
     repository.deleteWorkspaceRecord(actor, { id: own, revision: 1, idempotencyKey: newId() }),
   ).rejects.toMatchObject({ code: "Conflict" });
@@ -124,6 +132,27 @@ it("retains immutable versions while draft edits create new revisions", async ()
   await expect(
     repository.saveWorkspaceRecord(actor, { ...version, revision: 1, idempotencyKey: newId() }),
   ).rejects.toMatchObject({ code: "Conflict" });
+  expect(await repository.listDocumentSummaries(actor.ownerId, "resume")).toEqual([
+    { id: resumeId, name: "Changed", revision: 2, updatedAt: expect.any(Number) },
+  ]);
+  expect(await repository.listDocumentSummaries(actor.ownerId, "template")).toEqual([]);
+  expect(await repository.listVersionSummaries(actor.ownerId, resumeId)).toEqual([
+    { id: versionId, name: "Before changes", draftRevision: 1, createdAt: expect.any(Number) },
+  ]);
+  expect(await repository.listVersionSummaries(actor.ownerId, newId())).toEqual([]);
+  const other = await fixture();
+  expect(await repository.listDocumentSummaries(other.actor.ownerId, "resume")).toEqual([]);
+  expect(await repository.listVersionSummaries(other.actor.ownerId, resumeId)).toEqual([]);
+  await repository.deleteWorkspaceRecord(actor, {
+    id: resumeId,
+    revision: 2,
+    idempotencyKey: newId(),
+  });
+  expect(await repository.listDocumentSummaries(actor.ownerId, "resume")).toEqual([]);
+  expect(await repository.listWorkspaceTrash(actor.ownerId)).toEqual([
+    { id: resumeId, name: "Changed", kind: "resume", revision: 3, deletedAt: expect.any(Number) },
+  ]);
+  expect(await repository.listWorkspaceTrash(other.actor.ownerId)).toEqual([]);
   expect(await repository.getWorkspaceRecord(actor.ownerId, versionId)).toMatchObject({
     data: { snapshot: { name: "Fictional rendering fixture" } },
   });

@@ -3,6 +3,7 @@ import { pdf } from "@react-pdf/renderer";
 import { parseResume, type Resume, resolveDocument } from "@river/domain/workspace";
 import { ResumePdf, rendererIdentity } from "./document";
 import { fontManifest } from "./fonts";
+import { wrapLongWords } from "./long-words";
 export type RenderRequest = { id: string; resume: Resume };
 export type RenderResponse =
   | {
@@ -26,6 +27,7 @@ async function drain() {
     try {
       const resume = parseResume(data.resume);
       const document = resolveDocument(resume);
+      await wrapLongWords(document);
       const blob = await pdf(<ResumePdf document={document} title={resume.name} />).toBlob();
       const bytes = await blob.arrayBuffer();
       const response: RenderResponse = {

@@ -1,5 +1,4 @@
 import type { ExtractedSource } from "@river/domain/workspace";
-import { extractPdfText } from "~/components/visual-editor/pdf/extract";
 export type ParsedFile = {
   text: string;
   mime: ExtractedSource["mime"];
@@ -15,6 +14,7 @@ export async function parseCandidateFile(file: File): Promise<ParsedFile> {
   const extension = file.name.split(".").at(-1)?.toLowerCase();
   let parsed: Omit<ParsedFile, "original">;
   if (extension === "pdf") {
+    const { extractPdfText } = await import("~/components/visual-editor/pdf/extract");
     const extracted = await extractPdfText(await file.arrayBuffer());
     parsed = {
       text: extracted.text,

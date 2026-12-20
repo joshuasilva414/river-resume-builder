@@ -23,10 +23,46 @@ import {
   saveRecord,
 } from "./workspace-commands";
 
+export const getDocumentSummaries = createServerFn({ method: "GET" })
+  .validator((input: unknown) => z.enum(["template", "resume"]).parse(input))
+  .handler(({ data }) =>
+    execute(
+      bindings(),
+      getRequestHeaders(),
+      Effect.gen(function* () {
+        const actor = yield* Actor,
+          store = yield* Store;
+        return yield* attempt(() => store.listDocumentSummaries(actor.ownerId, data));
+      }),
+      recordScope(data),
+    ),
+  );
+export const getVersionSummaries = createServerFn({ method: "GET" })
+  .validator((input: unknown) => identitySchema.parse(input))
+  .handler(({ data }) =>
+    execute(
+      bindings(),
+      getRequestHeaders(),
+      Effect.gen(function* () {
+        const actor = yield* Actor,
+          store = yield* Store;
+        return yield* attempt(() => store.listVersionSummaries(actor.ownerId, data));
+      }),
+      recordScope("version"),
+    ),
+  );
+
 export const getWorkspaceRecords = createServerFn({ method: "GET" })
   .validator((input: unknown) => recordKindSchema.parse(input))
   .handler(({ data }) =>
-    execute(bindings(), getRequestHeaders(), listRecords(data), recordScope(data)),
+    execute(
+      bindings(),
+      getRequestHeaders(),
+      Effect.map(listRecords(data), (rows) =>
+        rows.map(({ createdAt, updatedAt, deletedAt, ...row }) => row),
+      ),
+      recordScope(data),
+    ),
   );
 export const getWorkspaceRecord = createServerFn({ method: "GET" })
   .validator((input: unknown) =>

@@ -220,4 +220,7 @@ export function populated(value: FieldValue): boolean {
   if (value.kind === "skill") return value.value.trim().length > 0;
   return true;
 }
+export function hasValue(node: ContentNode): boolean {
+  return node.kind === "field" ? populated(node.value) : node.children.some(hasValue);
+}
 export const plainRichText = (text: string): RichText => (text ? [{ text }] : []);

@@ -1,10 +1,6 @@
-import {
-  type FieldValue,
-  findContent,
-  type Resume,
-  type VisualStyle,
-} from "@river/domain/workspace";
-import { type JSONContent, Node } from "@tiptap/core";
+import type { EntryDefinition, Resume, VisualStyle } from "@river/domain/workspace";
+import { type Editor, Node } from "@tiptap/core";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import {
   EditorContent,
   NodeViewContent,
@@ -13,31 +9,43 @@ import {
   ReactNodeViewRenderer,
   useEditor,
 } from "@tiptap/react";
-import { GripVertical, Plus, Sparkles } from "lucide-react";
+import { GripVertical, Plus } from "lucide-react";
 import {
   type CSSProperties,
   createContext,
   type KeyboardEvent,
   type MouseEvent,
+  memo,
+  type RefObject,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
-  useState,
 } from "react";
-import { RichTextInput } from "~/components/workspace/rich-text";
-import { ValueInput } from "~/components/workspace/value-input";
 import { type DocumentDragRef, documentStartDrag } from "./drag";
-import { type EditorSelection, projectDocument, projectionAttrsSchema } from "./projection";
+import type { Exit, FieldCaret, FieldProps } from "./field-frame";
+import { InlineField } from "./inline-field";
+import type { ListEdit } from "./list-edit";
+import {
+  createDocumentProjector,
+  type EditorSelection,
+  type ProjectedNode,
+  type ProjectionAttrs,
+  projectionAttrsSchema,
+  selectionFromElement,
+} from "./projection";
 
 export type CanvasCommands = {
   mode: "template" | "resume";
   resume: Resume;
   selection: EditorSelection[];
-  editing: string | null;
+  editing: { id: string; caret?: FieldCaret; point?: { left: number; top: number } } | null;
   select: (selection: EditorSelection, additive?: boolean) => void;
-  edit: (id: string | null) => void;
-  setValue: (id: string, value: FieldValue) => void;
+  edit: (target: CanvasCommands["editing"]) => void;
+  setValue: (id: string, ...args: Parameters<FieldProps["onChange"]>) => void;
+  editList: (id: string, ...args: Parameters<ListEdit>) => void;
+  notify: (message: string) => void;
   move: (
     source: EditorSelection,
     target: string,
@@ -45,10 +53,15 @@ export type CanvasCommands = {
     section: boolean,
   ) => void;
   add: (groupId: string, key: string) => void;
-  suggest: (id: string) => void;
   drag: DocumentDragRef;
 };
-const CanvasContext = createContext<CanvasCommands | null>(null);
+const CanvasContext = createContext<{
+  mode: CanvasCommands["mode"];
+  selection: EditorSelection[];
+  editing: CanvasCommands["editing"];
+  actions: RefObject<CanvasCommands>;
+  definitions: EntryDefinition[];
+} | null>(null);
 export function browserStyle(style: VisualStyle): CSSProperties {
   return {
     fontFamily:
@@ -74,41 +87,100 @@ export function browserStyle(style: VisualStyle): CSSProperties {
 }
 function VisualNode({ node }: NodeViewProps) {
   const context = useContext(CanvasContext);
+  const attrs = useMemo(() => projectionAttrsSchema.parse(node.attrs.view), [node.attrs.view]);
   if (!context) return null;
-  const attrs = projectionAttrsSchema.parse(node.attrs.view);
+  const selected = context.selection.some((item) =>
+    context.mode === "template"
+      ? item.layoutId === attrs.layoutId && item.definitionId === attrs.definitionId
+      : item.id === attrs.id,
+  );
+  return (
+    <VisualBlock
+      attrs={attrs}
+      actions={context.actions}
+      mode={context.mode}
+      selected={selected}
+      editing={context.editing?.id === attrs.contentId ? context.editing : null}
+      definition={context.definitions.find((item) => item.id === attrs.definitionId)}
+      empty={node.childCount === 0}
+    />
+  );
+}
+
+// An edit changes one field. Keep the other Tiptap node views and their DOM stable.
+const VisualBlock = memo(function VisualBlock({
+  attrs,
+  actions,
+  mode,
+  selected,
+  editing,
+  definition,
+  empty,
+}: {
+  attrs: ProjectionAttrs;
+  actions: RefObject<CanvasCommands>;
+  mode: CanvasCommands["mode"];
+  selected: boolean;
+  editing: CanvasCommands["editing"];
+  definition?: EntryDefinition;
+  empty: boolean;
+}) {
+  const fieldRef = useRef<HTMLDivElement>(null);
+  const { value } = attrs;
   const selection: EditorSelection = {
     id: attrs.id,
     layoutId: attrs.layoutId,
     definitionId: attrs.definitionId,
     contentId: attrs.contentId,
   };
-  const selected = context.selection.some((item) =>
-    context.mode === "template"
-      ? item.layoutId === attrs.layoutId && item.definitionId === attrs.definitionId
-      : item.id === attrs.id,
-  );
-  const content = findContent(context.resume.sections, attrs.contentId),
-    editing =
-      context.mode === "resume" && content?.kind === "field" && context.editing === attrs.contentId;
-  const definition = context.resume.template.document.definitions.find(
-    (item) => item.id === attrs.definitionId,
-  );
   const repeatFields = attrs.groupRoot
     ? (definition?.fields.filter((field) => field.repeat) ?? [])
     : [];
   const choose = (additive = false) => {
-    if (attrs.selectable) context.select(selection, additive);
+    if (attrs.selectable) actions.current.select(selection, additive);
   };
-  const startEdit = () => {
-    if (content?.kind === "field" && context.mode === "resume") context.edit(attrs.contentId);
+  const startEdit = (event?: MouseEvent<HTMLDivElement>) => {
+    if (value && mode === "resume")
+      actions.current.edit({
+        id: attrs.contentId,
+        point: event ? { left: event.clientX, top: event.clientY } : undefined,
+      });
   };
-  const field = node.type.name === "visualField";
+  const field = attrs.kind === "text";
+  const finishEdit = (reason: Exit) => {
+    const current = fieldRef.current?.closest<HTMLElement>("[data-visual-leaf]");
+    const canvas = current?.closest(".visual-canvas");
+    if (current && canvas && (reason === "next" || reason === "previous")) {
+      const fields = [...canvas.querySelectorAll<HTMLElement>("[data-editable-field]")];
+      const next = fields[fields.indexOf(current) + (reason === "next" ? 1 : -1)];
+      if (next?.dataset.contentId) {
+        next.focus({ preventScroll: true });
+        next.scrollIntoView({ block: "nearest", inline: "nearest" });
+        actions.current.select(selectionFromElement(next));
+        actions.current.edit({ id: next.dataset.contentId });
+        return;
+      }
+    }
+    actions.current.edit(null);
+    if (reason !== "outside") current?.focus({ preventScroll: true });
+  };
+  const inline =
+    !!editing &&
+    !!value &&
+    (value.kind === "text" || value.kind === "bullet" || value.kind === "skill");
+  const format = inline
+    ? definition?.fields.find((field) => field.key === attrs.fieldKey)
+    : undefined;
   return (
     <NodeViewWrapper
       className={`visual-node ${attrs.kind === "row" ? "visual-row" : "visual-column"} ${attrs.groupRoot ? "visual-group" : ""} ${attrs.section ? "visual-section" : ""} ${selected && attrs.selectable ? "visual-selected" : ""} ${editing ? "visual-editing" : ""}`}
       style={browserStyle(attrs.style)}
+      hidden={field && !attrs.contentId && !attrs.spans.length}
       data-visual-id={attrs.id}
       data-visual-leaf={field ? "true" : undefined}
+      data-editable-field={mode === "resume" && value && field ? "true" : undefined}
+      data-horizontal={attrs.horizontal || undefined}
+      data-wrap={attrs.kind === "row" && attrs.fieldKey ? "true" : undefined}
       data-layout-id={attrs.layoutId}
       data-definition-id={attrs.definitionId}
       data-content-id={attrs.contentId}
@@ -123,12 +195,15 @@ function VisualNode({ node }: NodeViewProps) {
       onClick={(event: MouseEvent<HTMLDivElement>) => {
         if (!attrs.selectable) return;
         event.stopPropagation();
+        if (editing) return;
         choose(event.shiftKey);
+        if (!event.shiftKey && value && (!attrs.spans.length || selected)) startEdit(event);
       }}
       onDoubleClick={(event: MouseEvent<HTMLDivElement>) => {
         event.stopPropagation();
+        if (editing) return;
         choose();
-        startEdit();
+        startEdit(event);
       }}
       onKeyDown={(event: KeyboardEvent<HTMLDivElement>) => {
         if (event.target !== event.currentTarget) return;
@@ -137,10 +212,10 @@ function VisualNode({ node }: NodeViewProps) {
           choose();
           startEdit();
         }
-        if (event.key === "Escape") context.edit(null);
+        if (event.key === "Escape") actions.current.edit(null);
       }}
     >
-      {attrs.selectable && (
+      {attrs.selectable && (attrs.dragId || attrs.groupRoot) && (
         <div
           className={`visual-node-tools ${attrs.groupRoot ? "visual-block-tools" : ""}`}
           contentEditable={false}
@@ -148,16 +223,20 @@ function VisualNode({ node }: NodeViewProps) {
           {attrs.dragId && (
             <button
               type="button"
+              className="visual-grip"
+              title={`Drag to move ${attrs.label.toLowerCase()}`}
               aria-label={`Move ${attrs.label}`}
               onPointerDown={(event) => {
                 const source = event.currentTarget.closest<HTMLElement>(".visual-node"),
                   editor = source?.closest(".visual-canvas");
                 if (!source || !editor) return;
-                documentStartDrag(event, context.drag, {
+                documentStartDrag(event, actions.current.drag, {
                   sourceId: attrs.dragId,
                   source,
                   label: attrs.label,
-                  hint: "Drop between siblings · Escape to cancel",
+                  hint: attrs.section
+                    ? "Drag between sections"
+                    : "Move within this list · Esc to cancel",
                   horizontal: attrs.horizontal,
                   select: () => choose(),
                   targets: () =>
@@ -165,96 +244,70 @@ function VisualNode({ node }: NodeViewProps) {
                       .filter((element) => element.dataset.dragScope === attrs.dragScope)
                       .map((element) => ({
                         id: element.dataset.dragId ?? "",
-                        label: element.dataset.dragLabel ?? "Block",
+                        label:
+                          element
+                            .querySelector(".visual-prose")
+                            ?.textContent?.trim()
+                            .slice(0, 44) ||
+                          element.dataset.dragLabel ||
+                          "Block",
                         element,
                       })),
-                  drop: (id, position) => context.move(selection, id, position, attrs.section),
+                  drop: (id, position) =>
+                    actions.current.move(selection, id, position, attrs.section),
                 });
               }}
             >
-              <GripVertical size={13} />
+              <GripVertical size={16} />
             </button>
           )}
-          {attrs.groupRoot && (
-            <button
-              type="button"
-              className="visual-group-label"
-              onClick={(event) => {
-                event.stopPropagation();
-                choose();
-              }}
-            >
-              {attrs.section ? "Section" : "Entry"} · {attrs.label}
-            </button>
-          )}
-          {context.mode === "resume" && content && (
-            <button
-              type="button"
-              aria-label={`Suggestions for ${attrs.label}`}
-              onClick={(event) => {
-                event.stopPropagation();
-                choose();
-                context.suggest(content.id);
-              }}
-            >
-              <Sparkles size={13} />
-            </button>
-          )}
-          {context.mode === "resume" &&
+          {mode === "resume" &&
+            repeatFields.length === 1 &&
             repeatFields.map((field) => (
               <button
                 type="button"
                 key={field.id}
+                className="visual-add"
                 title={`Add ${field.label}`}
                 aria-label={`Add ${field.label} to ${attrs.label}`}
                 onClick={(event) => {
                   event.stopPropagation();
-                  context.add(attrs.contentId, field.key);
+                  actions.current.add(attrs.contentId, field.key);
                 }}
               >
-                <Plus size={14} />
+                <Plus size={16} />
               </button>
             ))}
         </div>
       )}
       {field ? (
-        editing && content?.kind === "field" ? (
-          <fieldset
-            className="visual-inline-editor"
-            aria-label="Editing selected field"
-            onClick={(event) => event.stopPropagation()}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                context.edit(null);
-              }
-            }}
+        <div
+          className="visual-field"
+          ref={fieldRef}
+          data-bullet={attrs.bullet || undefined}
+          data-inline={inline || undefined}
+          style={
+            inline
+              ? ({
+                  "--field-prefix": JSON.stringify(
+                    attrs.spans.length ? (format?.prefix ?? "") : "",
+                  ),
+                  "--field-suffix": JSON.stringify(
+                    attrs.spans.length ? (format?.suffix ?? "") : "",
+                  ),
+                } as CSSProperties)
+              : undefined
+          }
+        >
+          {attrs.bullet && (
+            <span aria-hidden="true" className="visual-bullet">
+              •{" "}
+            </span>
+          )}
+          <div
+            aria-hidden={inline || undefined}
+            className={attrs.spans.length ? "visual-prose" : "visual-placeholder"}
           >
-            {content.value.kind === "text" || content.value.kind === "bullet" ? (
-              <RichTextInput
-                label={attrs.label}
-                compact
-                autofocus
-                value={content.value.value ?? []}
-                onChange={(value) =>
-                  context.setValue(content.id, {
-                    kind: content.value.kind === "bullet" ? "bullet" : "text",
-                    value,
-                  })
-                }
-              />
-            ) : (
-              <ValueInput
-                label={attrs.label}
-                value={content.value}
-                onChange={(value) => context.setValue(content.id, value)}
-              />
-            )}
-          </fieldset>
-        ) : (
-          <div className={attrs.spans.length ? "visual-prose" : "visual-placeholder"}>
-            {attrs.bullet && <span aria-hidden="true">• </span>}
             {attrs.spans.length
               ? attrs.spans.map((span, index) => (
                   <span
@@ -271,33 +324,50 @@ function VisualNode({ node }: NodeViewProps) {
                 ))
               : attrs.placeholder}
           </div>
-        )
+          {editing && value && (
+            <InlineField
+              point={editing.point}
+              caret={editing.caret}
+              fieldKey={attrs.fieldKey}
+              notify={(message) => actions.current.notify(message)}
+              editList={
+                format?.repeat
+                  ? (...args) => actions.current.editList(attrs.contentId, ...args)
+                  : undefined
+              }
+              horizontal={attrs.horizontal}
+              label={attrs.label}
+              value={value}
+              exit={finishEdit}
+              onChange={(...args) => actions.current.setValue(attrs.contentId, ...args)}
+            />
+          )}
+        </div>
       ) : (
         <NodeViewContent
           className={attrs.kind === "row" ? "visual-children-row" : "visual-children-column"}
         />
       )}
-      {!field && node.childCount === 0 && (
+      {!field && empty && (
         <div className="visual-placeholder visual-empty" contentEditable={false}>
-          {attrs.fieldKey
-            ? `No ${attrs.label.toLowerCase()} yet`
-            : `Empty ${attrs.label.toLowerCase()}`}
-          {context.mode === "resume" && attrs.fieldKey && (
+          {mode === "resume" && attrs.fieldKey ? (
             <button
               type="button"
               onClick={(event) => {
                 event.stopPropagation();
-                context.add(attrs.contentId, attrs.fieldKey);
+                actions.current.add(attrs.contentId, attrs.fieldKey);
               }}
             >
-              <Plus size={14} /> Add
+              <Plus size={14} /> Add {attrs.label.toLowerCase()}
             </button>
+          ) : (
+            `Empty ${attrs.label.toLowerCase()}`
           )}
         </div>
       )}
     </NodeViewWrapper>
   );
-}
+});
 const nodes = [
   Node.create({ name: "doc", topNode: true, content: "visualBlock*" }),
   Node.create({ name: "text", group: "inline" }),
@@ -317,17 +387,48 @@ const nodes = [
     }),
   ),
 ];
-/** Update attributes at stable identities during typing. Only structural commands rebuild the projection. */
+/** Preserve the active node view during typing. Rebuild only if the ordered identities changed. */
+function syncProjection(editor: Editor, projection: { type: string; content: ProjectedNode[] }) {
+  const transaction = editor.state.tr;
+  function patch(parent: ProseMirrorNode, children: ProjectedNode[], position: number): boolean {
+    if (parent.childCount !== children.length) return false;
+    for (const [index, child] of children.entries()) {
+      const previous = parent.child(index);
+      if (previous.type.name !== child.type || previous.attrs.view.id !== child.attrs.view.id)
+        return false;
+      if (!previous.hasMarkup(previous.type, child.attrs))
+        transaction.setNodeMarkup(position, undefined, child.attrs);
+      if (child.content && !patch(previous, child.content, position + 1)) return false;
+      position += previous.nodeSize;
+    }
+    return true;
+  }
+  if (!patch(editor.state.doc, projection.content, 0))
+    editor.commands.setContent(projection, { emitUpdate: false });
+  else if (transaction.docChanged) editor.view.dispatch(transaction);
+}
+
 export function VisualCanvas({
   commands,
+  paperRef,
+  fit,
+  onFit,
   scale = "fit",
 }: {
   commands: CanvasCommands;
+  paperRef: RefObject<HTMLDivElement | null>;
+  fit: number;
+  onFit: (fit: number) => void;
   scale?: "fit" | number;
 }) {
+  const template = commands.resume.template.document;
+  const project = useMemo(
+    () => createDocumentProjector(template, commands.mode),
+    [template, commands.mode],
+  );
   const projection = useMemo(
-    () => projectDocument(commands.resume, commands.mode),
-    [commands.resume, commands.mode],
+    () => project(commands.resume.sections),
+    [project, commands.resume.sections],
   );
   const editor = useEditor({
     extensions: nodes,
@@ -342,65 +443,79 @@ export function VisualCanvas({
       },
     },
   });
-  const structure = useRef("");
-  useEffect(() => {
-    if (!editor) return;
-    const signature = (json: JSONContent): string =>
-      `${json.type}:${json.attrs?.view?.id ?? ""}[${json.content?.map(signature).join(",") ?? ""}]`;
-    const next = signature(projection);
-    if (next !== structure.current) {
-      editor.commands.setContent(projection, { emitUpdate: false });
-      structure.current = next;
-      return;
-    }
-    const views = new Map<string, unknown>();
-    const collect = (json: JSONContent) => {
-      const view = projectionAttrsSchema.safeParse(json.attrs?.view);
-      if (view.success) views.set(view.data.id, view.data);
-      for (const child of json.content ?? []) collect(child);
-    };
-    collect(projection);
-    const transaction = editor.state.tr;
-    editor.state.doc.descendants((node, position) => {
-      const view = projectionAttrsSchema.safeParse(node.attrs.view);
-      if (!view.success) return;
-      const updated = views.get(view.data.id);
-      if (updated && JSON.stringify(updated) !== JSON.stringify(view.data))
-        transaction.setNodeMarkup(position, undefined, { view: updated });
-    });
-    if (transaction.docChanged) editor.view.dispatch(transaction);
+  useLayoutEffect(() => {
+    if (editor) syncProjection(editor, projection);
   }, [editor, projection]);
-  const template = commands.resume.template.document;
-  const paperRef = useRef<HTMLDivElement>(null);
-  const [zoom, setZoom] = useState(1);
+  const actions = useRef(commands);
+  useLayoutEffect(() => {
+    actions.current = commands;
+  });
+  const { mode, selection, editing } = commands;
+  const context = useMemo(
+    () => ({
+      mode,
+      selection,
+      editing,
+      actions,
+      definitions: template.definitions,
+    }),
+    [mode, selection, editing, template.definitions],
+  );
+  const paperWidth = template.page.size === "A4" ? 595.28 : 612;
+  const zoom = scale === "fit" ? fit : scale;
+  useLayoutEffect(() => {
+    const paper = paperRef.current;
+    const stage = paper?.parentElement;
+    if (!paper || !stage || Number(paper.style.zoom) === zoom) return;
+    // Measure both sides of the zoom in the same frame. The browser may clamp scrollTop
+    // while zooming out, and wrapped lines don't scale by an exact ratio.
+    const viewport = stage.getBoundingClientRect();
+    const selected = paper.querySelector(".visual-editing, .visual-selected");
+    const before = selected?.getBoundingClientRect();
+    const origin = paper.getBoundingClientRect();
+    const center = viewport.top + viewport.height / 2;
+    const offset = (center - origin.top) / origin.height;
+    const scrolled = stage.scrollTop > 0;
+    paper.style.zoom = String(zoom);
+    if (!origin.height) return;
+    if (
+      selected &&
+      before &&
+      before.top < viewport.bottom &&
+      before.bottom > viewport.top &&
+      before.height < viewport.height
+    ) {
+      const after = selected.getBoundingClientRect();
+      stage.scrollTop += after.top - before.top + (after.height - before.height) / 2;
+      if (after.left < viewport.left || after.right > viewport.right) {
+        stage.scrollLeft +=
+          after.left - viewport.left - Math.max(32, (viewport.width - after.width) / 2);
+      }
+    } else if (scrolled) {
+      const next = paper.getBoundingClientRect();
+      stage.scrollTop += next.top + offset * next.height - center;
+    }
+  }, [paperRef, zoom]);
   useEffect(() => {
     const parent = paperRef.current?.parentElement;
     if (!parent) return;
-    const fit = () =>
-      setZoom(
-        Math.min(
-          1,
-          Math.max(
-            0.4,
-            (parent.clientWidth - 72) / (((template.page.size === "A4" ? 595.28 : 612) * 4) / 3),
-          ),
-        ),
-      );
-    const observer = new ResizeObserver(fit);
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry && entry.contentRect.width > 0)
+        onFit(Math.min(1, Math.max(0.4, entry.contentRect.width / ((paperWidth * 4) / 3))));
+    });
     observer.observe(parent);
-    fit();
     return () => observer.disconnect();
-  }, [template.page.size]);
+  }, [paperRef, paperWidth, onFit]);
   return (
-    <CanvasContext value={commands}>
+    <CanvasContext value={context}>
       <div
         ref={paperRef}
         className="visual-paper"
+        data-mode={commands.mode}
         style={{
-          ...browserStyle(template.style),
-          zoom: scale === "fit" ? zoom : scale,
+          ...browserStyle({ fontFamily: "sans", fontSize: 10, ...template.style }),
           minHeight: template.page.size === "A4" ? "841.89pt" : "792pt",
-          width: template.page.size === "A4" ? "595.28pt" : "612pt",
+          width: `${paperWidth}pt`,
           padding: `${template.page.margin}pt`,
         }}
       >

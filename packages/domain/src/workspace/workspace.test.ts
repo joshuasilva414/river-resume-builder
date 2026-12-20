@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { cloneContent, contentFromFacts, mapIntoDefinition } from "./content";
+import { factsFromLines } from "./imports";
 import { type ContentLeaf, candidateFactSchema, dateValueSchema, populated } from "./model";
 import { formatDate, resolveDocument, validateRenderedText } from "./resolve";
 import { renderingFixture, standardTemplate } from "./starter";
@@ -287,4 +288,26 @@ it("rejects suggestion application after target or job changes, and keeps siblin
       [],
     ),
   ).toThrow(/identity/);
+});
+
+describe("local line import", () => {
+  it("preserves order, duplicates and punctuation while removing bullet markers", () => {
+    const facts = factsFromLines("• Built CI\r\n\n - Built CI\n-10% latency", "bullet");
+    expect(facts.map((fact) => fact.value.value)).toEqual([
+      [{ text: "Built CI" }],
+      [{ text: "Built CI" }],
+      [{ text: "-10% latency" }],
+    ]);
+    expect(new Set(facts.map((fact) => fact.id)).size).toBe(3);
+    expect(facts[0]?.key).toBe("highlights");
+    expect(factsFromLines("C++", "skill")[0]).toMatchObject({
+      key: "skills",
+      value: { kind: "skill", value: "C++" },
+    });
+  });
+  it("reports oversized lines and batches without truncation", () => {
+    expect(() => factsFromLines(`OK\n\n${"x".repeat(501)}`, "skill")).toThrow("Line 3");
+    expect(factsFromLines("skill\n".repeat(500), "skill")).toHaveLength(500);
+    expect(() => factsFromLines("skill\n".repeat(501), "skill")).toThrow("500");
+  });
 });

@@ -12,6 +12,13 @@ import type { Database } from "./index";
 import * as schema from "./schema";
 
 export type Write = BatchItem<"sqlite">;
+// Ten rows keep inserts of up to ten columns within D1's 100-parameter limit.
+export function insertGroups<T>(rows: readonly T[]) {
+  const groups: T[][] = [];
+  for (let i = 0; i < rows.length; i += 10) groups.push(rows.slice(i, i + 10));
+  return groups;
+}
+
 export interface Guard {
   readonly condition: SQL;
   readonly check: () => Promise<void>;
@@ -32,8 +39,7 @@ interface CommandPlan {
   history: readonly { entityId: string; before?: unknown; after: unknown }[];
 }
 export function createCommands(db: Database) {
-  const replay = async (actorId: string, command: string, key: string, payload: unknown) => {
-    const digest = await fingerprint(canonicalJson(payload));
+  const findReceipt = async (actorId: string, command: string, key: string, digest: string) => {
     const receipt = (
       await db
         .select()
@@ -55,7 +61,9 @@ export function createCommands(db: Database) {
     return receipt?.outcome ?? null;
   };
   return {
-    replayCommand: replay,
+    async replayCommand(actorId: string, command: string, key: string, payload: unknown) {
+      return findReceipt(actorId, command, key, await fingerprint(canonicalJson(payload)));
+    },
     async commit(
       actor: Principal,
       command: string,
@@ -63,9 +71,9 @@ export function createCommands(db: Database) {
       payload: unknown,
       prepare: () => Promise<CommandPlan>,
     ) {
-      const existing = await replay(actor.id, command, key, payload);
-      if (existing) return existing;
       const digest = await fingerprint(canonicalJson(payload));
+      const existing = await findReceipt(actor.id, command, key, digest);
+      if (existing) return existing;
       const guardId = newId();
       const now = Date.now();
       let guards: readonly Guard[] = [];
@@ -83,10 +91,16 @@ export function createCommands(db: Database) {
               : 1,
           }),
           ...plan.writes,
-          ...plan.history.map((entry) =>
-            db
-              .insert(schema.audit)
-              .values({ id: newId(), actorId: actor.id, command, ...entry, createdAt: now }),
+          ...insertGroups(plan.history).map((entries) =>
+            db.insert(schema.audit).values(
+              entries.map((entry) => ({
+                id: newId(),
+                actorId: actor.id,
+                command,
+                ...entry,
+                createdAt: now,
+              })),
+            ),
           ),
           db.insert(schema.receipts).values({
             actorId: actor.id,
@@ -101,7 +115,7 @@ export function createCommands(db: Database) {
         ]);
         return plan.result;
       } catch (error) {
-        const result = await replay(actor.id, command, key, payload);
+        const result = await findReceipt(actor.id, command, key, digest);
         if (result) return result;
         for (const guard of guards) await guard.check();
         throw error;

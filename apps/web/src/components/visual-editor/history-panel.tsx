@@ -1,37 +1,63 @@
 import { canonicalJson, fingerprint } from "@river/domain";
 import { newIdentity, type Resume, type SaveRecord } from "@river/domain/workspace";
 import { useQuery } from "@tanstack/react-query";
-import { Download, History, RotateCcw } from "lucide-react";
-import { useRef, useState } from "react";
+import { Check, Columns2, Download, FileText, History, LoaderCircle } from "lucide-react";
+import { useState } from "react";
 import { Button } from "~/components/ui/button";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "~/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "~/components/ui/dialog";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/components/ui/tabs";
 import { fileBase64 } from "~/components/workspace/browser-import";
-import { useRecordCommands, useRecords } from "~/components/workspace/queries";
+import { useRecordCommands } from "~/components/workspace/queries";
 import { inputClass } from "~/components/workspace/value-input";
-import { getWorkspaceRecord } from "~/server/workspace";
+import { getVersionSummaries, getWorkspaceRecord } from "~/server/workspace";
 import { getWorkspaceExports } from "~/server/workspace-export-functions";
+import { useDialogFocus } from "./editor-keys";
+import { RetryPdf } from "./pdf/retry-pdf";
+import type { PdfSelection } from "./pdf/selection";
 import type { GeneratedPdf, usePdf } from "./pdf/use-pdf";
 import type { EditorController } from "./use-editor-controller";
+import { VersionReview } from "./version-review";
 
+type HistoryView = "versions" | "export" | null;
 type PendingExport = { id: string; version: SaveRecord; pdf: GeneratedPdf };
 export function HistoryPanel({
   id,
   controller: c,
-  open,
-  onOpenChange,
+  view,
+  onViewChange,
+  desktop,
   pdf,
+  edit,
 }: {
   id: string;
   controller: EditorController;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
+  view: HistoryView;
+  onViewChange: (view: HistoryView) => void;
+  desktop: boolean;
   pdf: ReturnType<typeof usePdf>;
+  edit: (selection: PdfSelection) => void;
 }) {
-  const versions = useRecords("version"),
-    commands = useRecordCommands();
+  const exporting = view === "export" && desktop;
+  const dialogFocus = useDialogFocus();
+  const commands = useRecordCommands();
+  const versions = useQuery({
+    queryKey: ["workspace", "version", id],
+    enabled: view === "versions",
+    queryFn: async () => {
+      const result = await getVersionSummaries({ data: id });
+      if (!result.ok) throw Error(result.error.title);
+      return result.value;
+    },
+  });
   const exports = useQuery({
     queryKey: ["workspace", "exports", id],
-    enabled: open,
+    enabled: view === "versions",
     queryFn: async () => {
       const result = await getWorkspaceExports({ data: id });
       if (!result.ok) throw Error(result.error.title);
@@ -43,7 +69,16 @@ export function HistoryPanel({
     [busy, setBusy] = useState(false),
     [pending, setPending] = useState<PendingExport | null>(null),
     [message, setMessage] = useState<string | null>(null);
-  const pendingVersion = useRef<SaveRecord | null>(null);
+  const [completed, setCompleted] = useState<PendingExport | null>(null);
+  const [confirmRestore, setConfirmRestore] = useState<string | null>(null);
+  const close = () => {
+    setError(null);
+    setMessage(null);
+    setConfirmRestore(null);
+    setCompleted(null);
+    onViewChange(null);
+  };
+  const [pendingVersion, setPendingVersion] = useState<SaveRecord | null>(null);
   const capture = async (snapshot: Resume, name: string): Promise<SaveRecord> => {
     if (!(await c.draft.flush()))
       throw Error("Resolve the save status before capturing a version.");
@@ -65,17 +100,18 @@ export function HistoryPanel({
     };
   };
   const saveVersion = async () => {
+    setMessage(null);
     setBusy(true);
     setError(null);
     try {
       const input =
-        pendingVersion.current ??
+        pendingVersion ??
         (await capture(structuredClone(c.resume), name.trim() || "Saved version"));
-      pendingVersion.current = input;
+      setPendingVersion(input);
       await commands.save.mutateAsync(input);
-      pendingVersion.current = null;
+      setPendingVersion(null);
       setName("");
-      setMessage("Named version saved. Its contents are immutable.");
+      setMessage("Version saved.");
     } catch (error) {
       setError(error instanceof Error ? error.message : "Unable to save version.");
     } finally {
@@ -134,8 +170,26 @@ export function HistoryPanel({
             : "PDF upload failed. The exact generated file remains available to retry in this tab.",
         );
       }
+      const receipt: unknown = await response.json();
+      if (
+        !receipt ||
+        typeof receipt !== "object" ||
+        !("id" in receipt) ||
+        receipt.id !== attempt.id ||
+        !("state" in receipt) ||
+        receipt.state !== "Complete"
+      )
+        throw Error("Could not confirm the saved PDF. Retry the upload in this tab.");
       setPending(null);
-      setMessage("PDF archived successfully. Download the retained file below.");
+      setCompleted(attempt);
+      // Download the frozen bytes only once storage confirms the matching archive.
+      const url = URL.createObjectURL(file.blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = pdfFileName(file.input.name);
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+      // History may already be cached from a previous export in this session.
       await exports.refetch();
     } catch (error) {
       setError(error instanceof Error ? error.message : "Unable to archive this PDF.");
@@ -143,154 +197,276 @@ export function HistoryPanel({
       setBusy(false);
     }
   };
-  const rows =
-    versions.data?.filter((row) => row.kind === "version" && row.data.resumeId === id) ?? [];
+  function restore(snapshot: Resume) {
+    const changed = c.updateResume(() => snapshot);
+    c.setSelection([]);
+    c.setEditing(null);
+    c.setSuggestionTarget(null);
+    close();
+    if (changed) {
+      c.notify("Version restored.", changed, "Undo restore");
+      void c.draft.flush();
+    }
+  }
+
+  const file = completed?.pdf ?? pending?.pdf ?? (pdf.fresh ? pdf.result : null);
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] overflow-auto sm:max-w-4xl">
-        <DialogHeader>
-          <DialogTitle className="font-serif text-3xl font-normal">
-            Versions and exports
-          </DialogTitle>
-        </DialogHeader>
-        <p className="text-sm text-muted-foreground">
-          Saved versions preserve content and layout. Restoring one creates a new draft revision.
-          Retained PDFs are the exact files generated at export time.
-        </p>
-        {error && (
-          <p role="alert" className="text-sm text-destructive">
-            {error}
-          </p>
-        )}
-        {message && (
-          <p role="status" className="text-sm text-primary">
-            {message}
-          </p>
-        )}
-        <div className="hidden gap-6 border-y py-5 lg:grid lg:grid-cols-2">
-          <section className="space-y-3">
-            <h3 className="font-medium">Save a named version</h3>
-            <input
-              aria-label="Version name"
-              className={inputClass}
-              placeholder="Product Engineer · first draft"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-            />
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => void saveVersion()}>
-              <History />
-              {pendingVersion.current ? "Retry frozen version" : "Save version"}
-            </Button>
-            {pendingVersion.current && (
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={busy}
-                onClick={() => {
-                  pendingVersion.current = null;
-                  setError(null);
-                }}
-              >
-                Start with current draft
-              </Button>
-            )}
-          </section>
-          <section className="space-y-3">
-            <h3 className="font-medium">Generate and retain PDF</h3>
-            <p role="status" className="text-xs text-muted-foreground">
-              {pending
-                ? "Upload pending. The frozen file remains in this tab."
-                : pdf.pending
-                  ? "Rendering PDF and checking text…"
-                  : (pdf.error ??
-                    (pdf.fresh
-                      ? `${pdf.result?.pages} page(s) · text completeness checked`
-                      : "Waiting for a current PDF…"))}
+    <Dialog
+      open={view !== null}
+      onOpenChange={(next) => {
+        if (!next && !busy) close();
+      }}
+    >
+      {confirmRestore && desktop && view === "versions" ? (
+        <DialogContent
+          {...dialogFocus}
+          key="compare"
+          className="max-h-[88dvh] min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-4xl"
+        >
+          <VersionReview
+            resumeId={id}
+            versionId={confirmRestore}
+            current={c.resume}
+            cancel={() => setConfirmRestore(null)}
+            restore={restore}
+          />
+        </DialogContent>
+      ) : (
+        <DialogContent
+          {...dialogFocus}
+          showCloseButton={!busy}
+          className="max-h-[86dvh] overflow-y-auto sm:max-w-xl"
+        >
+          <DialogHeader>
+            <DialogTitle className="pr-6 text-2xl font-medium">
+              {exporting ? (completed ? "PDF saved" : "Export PDF") : "Versions and downloads"}
+            </DialogTitle>
+            <DialogDescription>
+              {exporting
+                ? completed
+                  ? "Your download has started. You can download the same file again from Versions."
+                  : "River saves a copy of the exact PDF with this résumé before downloading it."
+                : desktop
+                  ? "Compare a saved version before restoring it, or download a saved PDF."
+                  : "Download PDFs you saved on desktop."}
+            </DialogDescription>
+          </DialogHeader>
+          {error && (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
             </p>
-            {pdf.result?.warnings.map((warning) => (
-              <p key={warning} className="text-xs text-amber-800">
-                {warning}
-              </p>
-            ))}
-            <Button
-              size="sm"
-              disabled={busy || (!pending && !pdf.fresh)}
-              onClick={() => void exportPdf()}
+          )}
+          {message && (
+            <p role="status" className="text-sm text-approved">
+              {message}
+            </p>
+          )}
+          {exporting ? (
+            <>
+              <div className="flex items-center gap-3 rounded-lg bg-muted p-4">
+                <FileText className="size-7 shrink-0 text-primary" />
+                <div className="min-w-0 space-y-1">
+                  <p className="truncate text-sm font-semibold">
+                    {pdfFileName(file?.input.name ?? c.resume.name)}
+                  </p>
+                  <p
+                    role="status"
+                    className="flex items-center gap-1 text-xs text-muted-foreground"
+                  >
+                    {file ? (
+                      <>
+                        {completed && <Check className="size-3.5 text-approved" />}
+                        {file.pages} {file.pages === 1 ? "page" : "pages"} ·{" "}
+                        {Math.ceil(file.blob.size / 1024)} KB · Text checked
+                      </>
+                    ) : pdf.error ? (
+                      <span className="text-destructive">{pdf.error}</span>
+                    ) : (
+                      <>
+                        <LoaderCircle className="size-3.5 motion-safe:animate-spin" /> Rendering PDF
+                        and checking text…
+                      </>
+                    )}
+                  </p>
+                </div>
+              </div>
+              {pending && !busy && (
+                <p className="text-sm">
+                  The earlier upload is incomplete. Retry to save that exact file, or discard it to
+                  use your current draft.
+                </p>
+              )}
+              {!completed && !!file?.warnings.length && (
+                <details className="text-sm" open>
+                  <summary className="cursor-pointer font-medium">
+                    Review before exporting ({file.warnings.length})
+                  </summary>
+                  <ul className="mt-2 list-disc space-y-1 pl-5 text-muted-foreground">
+                    {[...new Set(file.warnings)].map((warning) => (
+                      <li key={warning}>{warning}</li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+              <div className="flex items-center justify-end gap-2">
+                {completed ? (
+                  <>
+                    <Button variant="ghost" asChild>
+                      <a href={`/api/v2/exports/${completed.id}?download`}>Download again</a>
+                    </Button>
+                    <Button onClick={close}>Done</Button>
+                  </>
+                ) : (
+                  <>
+                    {pending && !busy ? (
+                      <Button
+                        variant="ghost"
+                        onClick={() => {
+                          setError(null);
+                          setPending(null);
+                        }}
+                      >
+                        Discard pending upload
+                      </Button>
+                    ) : (
+                      <Button variant="ghost" disabled={busy} onClick={close}>
+                        Cancel
+                      </Button>
+                    )}
+                    {!file && pdf.error ? (
+                      <RetryPdf pdf={pdf} edit={edit} />
+                    ) : (
+                      <Button disabled={busy || !file} onClick={() => void exportPdf()}>
+                        <Download />
+                        {busy ? "Saving…" : pending ? "Retry PDF upload" : "Save and download"}
+                      </Button>
+                    )}
+                  </>
+                )}
+              </div>
+            </>
+          ) : (
+            <Tabs
+              defaultValue={desktop ? "versions" : "files"}
+              key={desktop ? "desktop" : "mobile"}
             >
-              {busy ? "Saving…" : pending ? "Retry exact PDF upload" : "Archive PDF"}
-            </Button>
-            {pending && (
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => setPending(null)}>
-                Discard pending upload
-              </Button>
-            )}
-          </section>
-        </div>
-        <div className="grid gap-6 md:grid-cols-2">
-          <section className="space-y-3">
-            <h3 className="text-xs uppercase text-muted-foreground">
-              Named versions and export snapshots
-            </h3>
-            {rows.map(
-              (row) =>
-                row.kind === "version" && (
-                  <article key={row.id} className="space-y-2 rounded border p-4">
-                    <h4 className="text-sm font-medium">{row.data.name}</h4>
-                    <p className="text-xs text-muted-foreground">
-                      {new Date(row.createdAt).toLocaleString()} · draft revision{" "}
-                      {row.data.draftRevision}
-                    </p>
-                    <Button
-                      className="hidden lg:inline-flex"
-                      variant="ghost"
-                      size="sm"
-                      disabled={busy}
-                      onClick={() => {
-                        c.updateResume(() => structuredClone(row.data.snapshot));
-                        c.setSelection([]);
-                        c.setEditing(null);
-                        onOpenChange(false);
+              {desktop && (
+                <>
+                  <TabsList aria-label="History">
+                    <TabsTrigger value="versions">Versions</TabsTrigger>
+                    <TabsTrigger value="files">Saved PDFs</TabsTrigger>
+                  </TabsList>
+                  <TabsContent value="versions">
+                    <form
+                      className="my-3 flex gap-2"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void saveVersion();
                       }}
                     >
-                      <RotateCcw />
-                      Restore as draft revision
-                    </Button>
+                      <input
+                        maxLength={240}
+                        aria-label="Version name"
+                        className={inputClass}
+                        placeholder="Version name"
+                        value={name}
+                        disabled={busy || !!pendingVersion}
+                        onChange={(event) => setName(event.target.value)}
+                      />
+                      <Button variant="outline" disabled={busy}>
+                        <History />
+                        {pendingVersion ? "Retry version" : "Save version"}
+                      </Button>
+                    </form>
+                    {pendingVersion && !busy && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          setPendingVersion(null);
+                          setError(null);
+                        }}
+                      >
+                        Start with current draft
+                      </Button>
+                    )}
+                    {versions.isPending && <p role="status">Loading versions…</p>}
+                    {versions.error && <p role="alert">{versions.error.message}</p>}
+                    {versions.data?.map((row) => (
+                      <article key={row.id} className="border-t py-3">
+                        <div className="flex items-center justify-between gap-3">
+                          <div>
+                            <h3 className="font-sans text-sm font-medium tracking-normal [overflow-wrap:anywhere]">
+                              {row.name}
+                            </h3>
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              {new Date(row.createdAt).toLocaleString()} · Revision{" "}
+                              {row.draftRevision}
+                            </p>
+                          </div>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={busy}
+                            onClick={() => setConfirmRestore(row.id)}
+                          >
+                            <Columns2 /> Compare
+                          </Button>
+                        </div>
+                      </article>
+                    ))}
+                    {versions.data?.length === 0 && (
+                      <p className="py-3 text-sm text-muted-foreground">No versions saved yet.</p>
+                    )}
+                  </TabsContent>
+                </>
+              )}
+              <TabsContent value="files" className="divide-y">
+                {exports.isPending && <p role="status">Loading PDFs…</p>}
+                {exports.error && <p role="alert">{exports.error.message}</p>}
+                {exports.data?.map((row) => (
+                  <article
+                    key={row.id}
+                    className="flex flex-wrap items-center justify-between gap-3 py-3"
+                  >
+                    <div>
+                      <p className="text-sm font-medium">
+                        {new Date(row.createdAt).toLocaleString()}
+                      </p>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {row.pages} {row.pages === 1 ? "page" : "pages"} ·{" "}
+                        {Math.ceil(row.byteLength / 1024)} KB
+                      </p>
+                    </div>
+                    {row.state === "Complete" ? (
+                      <Button size="sm" variant="outline" asChild>
+                        <a href={`/api/v2/exports/${row.id}?download`}>
+                          <Download /> Download PDF
+                        </a>
+                      </Button>
+                    ) : (
+                      <p className="text-xs text-muted-foreground">
+                        Upload incomplete. Retry in the tab with the generated PDF.
+                      </p>
+                    )}
                   </article>
-                ),
-            )}
-            {!rows.length && (
-              <p className="text-sm text-muted-foreground">No saved versions yet.</p>
-            )}
-          </section>
-          <section className="space-y-3">
-            <h3 className="text-xs uppercase text-muted-foreground">Retained PDFs</h3>
-            {exports.error && <p role="alert">{exports.error.message}</p>}
-            {exports.data?.map((row) => (
-              <article key={row.id} className="space-y-2 rounded border p-4">
-                <p className="text-sm">
-                  {new Date(row.createdAt).toLocaleString()} · {row.metadata.pages} page(s)
-                </p>
-                <p className="break-all text-xs text-muted-foreground">{row.metadata.renderer}</p>
-                {row.state === "Complete" ? (
-                  <Button size="sm" variant="outline" asChild>
-                    <a href={`/api/v2/exports/${row.id}?download`}>
-                      <Download />
-                      Download retained PDF
-                    </a>
-                  </Button>
-                ) : (
-                  <p className="text-xs text-amber-800">
-                    Upload incomplete. Retry from the tab that holds the generated file.
-                  </p>
+                ))}
+                {exports.data?.length === 0 && (
+                  <p className="py-3 text-sm text-muted-foreground">No PDFs saved yet.</p>
                 )}
-              </article>
-            ))}
-            {!exports.data?.length && (
-              <p className="text-sm text-muted-foreground">No PDFs archived yet.</p>
-            )}
-          </section>
-        </div>
-      </DialogContent>
+              </TabsContent>
+            </Tabs>
+          )}
+        </DialogContent>
+      )}
     </Dialog>
   );
+}
+
+function pdfFileName(name: string) {
+  const base = name
+    .replace(/[\\/:*?"<>|]/g, "-")
+    .trim()
+    .replace(/\.pdf$/i, "");
+  return `${base.slice(0, 140) || "Résumé"}.pdf`;
 }
