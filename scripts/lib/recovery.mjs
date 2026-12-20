@@ -96,7 +96,16 @@ export async function restoreDatabase(snapshot, destination, environment) {
       )
       .get()?.sql;
     if (admission) db.exec("DROP TRIGGER operations_usage_limits");
+    // Migration 0037 seeds configuration, but the complete snapshot owns its value and revision.
+    // Clear only this local seed before replay; FKs, FTS, and usage settlement triggers stay active.
+    const hasScoringPolicy = snapshot.tables.includes("scoring_policy");
+    if (hasScoringPolicy) db.exec("DELETE FROM scoring_policy");
     db.exec(snapshot.data);
+    if (hasScoringPolicy)
+      assert.ok(
+        db.prepare("SELECT 1 FROM scoring_policy WHERE id='default'").get(),
+        "A v1.2 snapshot must retain the default scoring policy.",
+      );
     if (admission) db.exec(admission);
     db.exec("COMMIT;");
     assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
@@ -135,7 +144,9 @@ export function retainedObjects(db) {
   const add = (key, digest, kind) => {
     assert.equal(typeof key, "string");
     assert.ok(
-      key.startsWith("retained/"),
+      key.startsWith("retained/") ||
+        /^sources\/[^/]+\/[^/]+\/[a-f0-9]{64}\/(original|text\.json)$/.test(key) ||
+        /^workspace\/[^/]+\/exports\/[^/]+\/[a-f0-9]{64}\.pdf$/.test(key),
       "A retained reference must not point into transient storage.",
     );
     const previous = references.get(key);
@@ -149,12 +160,21 @@ export function retainedObjects(db) {
     add(row.object_key, row.digest, "original");
   for (const row of db.prepare("SELECT object_key, digest FROM source_processing_results").all())
     add(row.object_key, row.digest, "extraction");
+  if (
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_exports'").get()
+  ) {
+    for (const row of db
+      .prepare("SELECT object_key, metadata FROM workspace_exports WHERE state='Complete'")
+      .all())
+      add(row.object_key, JSON.parse(row.metadata).digest, "pdf");
+  }
   for (const row of db
     .prepare("SELECT artifacts FROM operations WHERE artifacts IS NOT NULL")
     .all()) {
     const artifacts = JSON.parse(row.artifacts);
     if (artifacts.pdf.startsWith("transient/")) continue;
-    for (const field of ["pdf", "tex", "text", "report"]) add(artifacts[field], null, field);
+    for (const field of ["pdf", "tex", "text", "report"])
+      add(artifacts[field], artifacts.objectDigests?.[field], field);
   }
   // Older snapshots predate the template registry. New snapshots retain every published fixture.
   if (
@@ -167,7 +187,8 @@ export function retainedObjects(db) {
     for (const row of db.prepare("SELECT result FROM template_validation_fixtures").all()) {
       const artifacts = JSON.parse(row.result).artifacts;
       if (artifacts)
-        for (const field of ["pdf", "tex", "text", "report"]) add(artifacts[field], null, field);
+        for (const field of ["pdf", "tex", "text", "report"])
+          add(artifacts[field], artifacts.objectDigests?.[field], field);
     }
   }
   if (
@@ -190,13 +211,34 @@ export function retainedObjects(db) {
   );
 }
 
+/** Older inventories omitted artifact hashes; restored records still supply download checks. */
+export function assertRetainedInventory(references, recorded) {
+  assert.deepEqual(
+    references.map((reference, index) => ({
+      ...reference,
+      digest: recorded[index]?.digest === null ? null : reference.digest,
+    })),
+    recorded,
+    "Restored retained objects must match the backup inventory.",
+  );
+}
+
 export async function downloadObject(key, directory, environment) {
   const resources = resourcesFor(environment);
   const path = resolve(directory, `${sha256(key)}.object`);
-  await wrangler(
-    ["r2", "object", "get", `${resources.bucket}/${key}`, "--remote", "--file", path],
-    environment,
-  );
+  // Object reads are idempotent; bounded retries tolerate transient API/CLI failures.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await wrangler(
+        ["r2", "object", "get", `${resources.bucket}/${key}`, "--remote", "--file", path],
+        environment,
+      );
+      break;
+    } catch (error) {
+      if (attempt === 2) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
+    }
+  }
   await chmod(path, 0o600);
   return readFile(path);
 }

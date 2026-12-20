@@ -1,0 +1,396 @@
+@import "./workspace.css";
+
+.visual-stage {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--editor-surface);
+  padding: 26px clamp(20px, 1.8vw, 36px) 56px;
+  outline: none;
+}
+.visual-paper {
+  color-scheme: light;
+  background: white;
+  color: #111318;
+  min-height: 792pt;
+  margin: 0 auto;
+  box-shadow:
+    0 3px 16px #1524410c,
+    0 1px 3px #1524411a;
+  box-sizing: border-box;
+  line-height: 1.35;
+}
+.visual-paper > div,
+.visual-canvas {
+  gap: inherit;
+}
+.visual-canvas {
+  outline: none;
+  display: flex;
+  flex-direction: column;
+}
+.visual-node {
+  position: relative;
+  min-width: 0;
+  border-radius: 2px;
+  outline-offset: 3px;
+  scroll-margin-block: 32px;
+  scroll-margin-inline: 42px;
+  line-height: 1.35;
+  flex: 0 1 auto;
+}
+.visual-node:focus-visible {
+  outline: 1px solid #1e5eff;
+  outline-offset: 3px;
+}
+.visual-node[data-selectable="true"]:not(.visual-editing):hover:not(
+  :has(.visual-node[data-selectable="true"]:hover)
+) {
+  outline: 1px solid #adc4ff;
+}
+.visual-node.visual-selected {
+  outline: 1px solid #1e5eff;
+  background: #1e5eff08;
+}
+.visual-node.visual-selected:has(.visual-node.visual-selected) {
+  outline-color: transparent;
+  background: transparent;
+}
+.visual-prose {
+  white-space: pre-wrap;
+  min-height: 1.35em;
+  user-select: none;
+}
+.visual-placeholder {
+  color: #697283;
+  font-style: normal;
+  font-weight: 400;
+  min-height: 1.35em;
+}
+.visual-empty {
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  font:
+    13px / 1.5 "Instrument Sans Variable",
+    sans-serif;
+}
+.visual-empty button {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  padding: 4px 6px;
+  border-radius: 4px;
+  color: #1b54dc;
+  font-weight: 500;
+}
+.visual-empty button:hover {
+  background: #eef3ff;
+}
+.visual-children-row,
+.visual-children-column {
+  display: flex;
+  gap: inherit;
+  align-items: stretch;
+  min-width: 0;
+}
+.visual-children-row {
+  flex-direction: row;
+}
+[data-wrap] > .visual-children-row {
+  flex-wrap: wrap;
+}
+:where([data-wrap] > .visual-children-row) .visual-node {
+  max-width: 100%;
+}
+.visual-children-column {
+  flex-direction: column;
+}
+.visual-children-row > [data-node-view-content-react],
+.visual-children-column > [data-node-view-content-react] {
+  display: contents;
+}
+.visual-canvas .react-renderer {
+  display: contents;
+}
+.visual-node[data-editable-field] {
+  cursor: text;
+}
+.visual-node-tools {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 8;
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  height: 24px;
+  pointer-events: none;
+  color: #59687f;
+  font:
+    13px / 1 "Instrument Sans Variable",
+    sans-serif;
+}
+.visual-node-tools button {
+  display: grid;
+  place-items: center;
+  pointer-events: auto;
+  position: relative;
+  width: 28px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 5px;
+  background: white;
+  touch-action: none;
+}
+.visual-node-tools button:hover {
+  background: #eef3ff;
+  color: #1e5eff;
+}
+.visual-grip {
+  right: calc(28px + 5px);
+  cursor: grab;
+}
+.visual-grip::after,
+.visual-add::after {
+  content: "";
+  position: absolute;
+  inset: 0 -6px 0 100%;
+}
+.visual-add {
+  left: 33px;
+  color: #1e5eff;
+}
+.visual-add::after {
+  inset: 0 100% 0 -6px;
+}
+.visual-add:only-child {
+  margin-left: auto;
+}
+.visual-node[data-horizontal] > .visual-node-tools {
+  top: auto;
+  bottom: 100%;
+  justify-content: center;
+}
+.visual-node[data-horizontal] > .visual-node-tools .visual-grip {
+  right: 0;
+}
+:where(.visual-node[data-horizontal]) > .visual-node-tools button {
+  box-shadow: 0 2px 8px #15244126;
+}
+.visual-node[data-horizontal] > .visual-node-tools .visual-add {
+  left: 0;
+}
+.visual-node:not(.visual-group) > .visual-node-tools {
+  z-index: 9;
+}
+.visual-canvas:not(:has(.visual-editing))
+  :where(
+    .visual-selected,
+    .visual-node:focus-visible,
+    .visual-node:has(> .visual-node-tools:focus-within),
+    .visual-node:hover:not(:has(.visual-node[data-selectable]:hover)),
+    .visual-group:hover:not(:has(.visual-group:hover))
+  )
+  > .visual-node-tools {
+  display: flex;
+}
+.visual-node[data-visual-leaf] {
+  scroll-margin-block: 128px 56px;
+}
+.visual-node.visual-editing {
+  outline: 1.5px solid #1e5eff;
+  outline-offset: 3px;
+  background: transparent;
+}
+.visual-field {
+  position: relative;
+  overflow-wrap: anywhere;
+}
+.visual-field[data-bullet] {
+  padding-inline-start: 0.9em;
+}
+.visual-bullet {
+  position: absolute;
+  inset-inline-start: 0;
+  user-select: none;
+}
+/* The rendered copy controls intrinsic width and wrapping, even for an empty field. */
+.visual-field[data-inline]:has(.visual-text-input, .visual-skill-input) > .visual-prose {
+  visibility: hidden;
+}
+.visual-inline-editor {
+  position: absolute;
+  inset: 0;
+  user-select: text;
+  cursor: text;
+  caret-color: #1e5eff;
+}
+.visual-field[data-bullet] > .visual-inline-editor {
+  inset-inline-start: 0.9em;
+}
+.visual-skill-input,
+.visual-inline-editor .visual-text-input {
+  display: block;
+  width: 100%;
+  padding: 0;
+  margin: 0;
+  min-height: 1.35em;
+  border: none;
+  background: transparent;
+  outline: none;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  line-height: inherit;
+}
+.visual-inline-editor .tiptap p {
+  margin: 0;
+}
+.visual-inline-editor .tiptap p:first-child::before {
+  content: var(--field-prefix);
+}
+.visual-inline-editor .tiptap p:last-child::after {
+  content: var(--field-suffix);
+}
+.visual-inline-editor .tiptap strong {
+  font-weight: 700;
+}
+.visual-inline-editor .tiptap a {
+  color: inherit;
+  text-decoration: underline;
+}
+.visual-field-popover {
+  z-index: 40;
+  max-width: calc(100vw - 24px);
+}
+.visual-field-popover button {
+  transition-property: background-color, color;
+}
+.visual-field-popover button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+.visual-inspector.template-inspector {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+}
+.template-inspector h3 {
+  font-family: inherit;
+}
+.template-inspector button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+.visual-tree {
+  max-height: 270px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 4px;
+}
+.visual-tree button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-right: 6px;
+  font:
+    12px / 18px "Instrument Sans Variable",
+    sans-serif;
+  text-align: left;
+  width: 100%;
+  padding-top: 5px;
+  padding-bottom: 5px;
+  border-radius: 3px;
+}
+.visual-tree button:hover {
+  background: var(--muted);
+}
+.visual-selection-box {
+  position: fixed;
+  z-index: 100;
+  pointer-events: none;
+  border: 1px solid #1e5eff;
+  background: #1e5eff12;
+  border-radius: 2px;
+}
+.visual-area-active,
+.visual-area-active .visual-node,
+.visual-area-dragging * {
+  cursor: crosshair;
+}
+.visual-area-dragging {
+  user-select: none;
+}
+.document-is-dragging,
+.document-is-dragging * {
+  cursor: grabbing;
+  user-select: none;
+}
+[data-document-dragging="true"] {
+  opacity: 0.25;
+}
+.document-drag-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  pointer-events: none;
+}
+.document-drag-ghost {
+  position: fixed;
+  min-width: 120px;
+  border: 1px solid #a9c2ff;
+  border-radius: 6px;
+  background: white;
+  color: #111318;
+  box-shadow: 0 12px 36px #152e6033;
+  overflow: hidden;
+  opacity: 0.96;
+}
+.document-drag-title,
+.document-drag-status {
+  font:
+    11px / 17px "Instrument Sans Variable",
+    sans-serif;
+  padding: 7px 12px;
+  color: #2352bd;
+  background: #eef3ff;
+}
+.document-drag-preview {
+  padding: 12px;
+  max-height: 245px;
+  overflow: hidden;
+}
+.document-drop-line {
+  position: fixed;
+  background: #1e5eff;
+  border-radius: 3px;
+  box-shadow: 0 0 0 2px #ffffffaa;
+}
+.document-drop-line::before,
+.document-drop-line::after {
+  content: "";
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #1e5eff;
+  top: -2px;
+}
+.document-drop-line::before {
+  left: -3px;
+}
+.document-drop-line::after {
+  right: -3px;
+}
+.document-drop-line-vertical::before {
+  left: -2px;
+  top: -3px;
+}
+.document-drop-line-vertical::after {
+  left: -2px;
+  top: auto;
+  bottom: -3px;
+}

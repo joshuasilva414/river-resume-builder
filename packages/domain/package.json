@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./workspace": "./src/workspace/index.ts"
   },
   "scripts": {
     "build": "tsc --noEmit",
@@ -12,7 +13,8 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
-    "effect": "4.0.0-rc.112"
-  },
-  "devDependencies": {}
+    "effect": "4.0.0-rc.112",
+    "stemmer": "2.0.1",
+    "zod": "4.5.4"
+  }
 }
