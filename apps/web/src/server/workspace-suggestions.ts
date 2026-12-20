@@ -1,12 +1,10 @@
 import { ApplicationError, canonicalJson } from "@river/domain";
 import {
-  bindGroup,
-  cloneContent,
   findContent,
   identitySchema,
+  libraryAlternatives,
   parseResume,
   resumeSchema,
-  type SuggestionResult,
   suggestionInputKey,
   suggestionResultSchema,
   suggestionWireSchema,
@@ -45,10 +43,13 @@ export const proposeWorkspaceSuggestions = (
           message: "Select an available content block.",
         });
       if (resume.job) await store.getWorkspaceJob(actor.ownerId, resume.job.id);
-      const facts = (await store.listWorkspaceRecords(actor.ownerId, "fact")).filter(
-        (row) => row.kind === "fact" && input.factIds.includes(row.id),
-      );
-      if (facts.length !== new Set(input.factIds).size)
+      const selected = new Set(input.factIds);
+      const facts = selected.size
+        ? (await store.listWorkspaceRecords(actor.ownerId, "fact")).filter(
+            (row) => row.kind === "fact" && selected.has(row.id),
+          )
+        : [];
+      if (facts.length !== selected.size)
         throw new ApplicationError({
           code: "InvalidInput",
           message: "Choose available facts from your workspace.",
@@ -77,42 +78,12 @@ export const proposeWorkspaceSuggestions = (
       const run = await store.beginWorkspaceRun(actor, request);
       let metadata: string | null = null;
       try {
-        const alternatives: SuggestionResult["alternatives"] = [];
         const library = await store.listWorkspaceRecords(actor.ownerId, "content");
-        for (const record of library) {
-          if (record.kind !== "content") continue;
-          const source = cloneContent(record.data.content);
-          if (source.kind !== target.kind) continue;
-          if (
-            source.kind === "field" &&
-            target.kind === "field" &&
-            source.key === target.key &&
-            source.value.kind === target.value.kind
-          )
-            alternatives.push({
-              title: record.data.name,
-              explanation: "Use this independently saved library value.",
-              source: "library",
-              replacement: { ...source, id: target.id, key: target.key, label: target.label },
-            });
-          if (source.kind === "group" && target.kind === "group" && target.definitionId) {
-            const mapped = bindGroup(source, resume.template.document, target.definitionId);
-            if (!mapped.unused.length && source.children.length)
-              alternatives.push({
-                title: record.data.name,
-                explanation:
-                  "Replace this entry with compatible library content. Its captured layout stays in place.",
-                source: "library",
-                replacement: {
-                  ...mapped.group,
-                  id: target.id,
-                  key: target.key,
-                  label: target.label,
-                },
-              });
-          }
-          if (alternatives.length >= 8) break;
-        }
+        const alternatives = libraryAlternatives(
+          target,
+          resume.template.document,
+          library.flatMap((record) => (record.kind === "content" ? [record.data] : [])),
+        );
         if (input.wording) {
           const model = await resolveAiModel(env, store, actor.ownerId);
           if (!model)

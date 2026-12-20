@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { canonicalJson } from "../core";
+import { fingerprint } from "../core";
 import { identitySchema, safeLinkSchema } from "./model";
 
 export const jobTargetInputSchema = z.object({
@@ -23,54 +23,22 @@ export type JobTargetInput = z.infer<typeof jobTargetInputSchema>;
 
 export const jobMatchRequestSchema = z.object({
   jobId: identitySchema,
-  inputKey: z.string().min(1).max(100000),
+  inputKey: z.string().regex(/^[a-f0-9]{64}$/),
   idempotencyKey: z.string().min(1).max(128),
 });
+export const jobRefinementLimit = 30;
 export const jobMatchesSchema = z.object({
   matches: z
     .array(z.object({ factId: identitySchema, reason: z.string().min(1).max(1000) }))
-    .max(100),
+    .max(jobRefinementLimit),
 });
 export type JobMatches = z.infer<typeof jobMatchesSchema>;
 /** Match results belong to this posting and these fact revisions, not later edits. */
 export function jobMatchInputKey(
-  job: { id: string; description: string },
-  facts: { id: string; revision: number }[],
+  job: { id: string; role: string; description: string },
+  facts: readonly { id: string; revision: number }[],
 ) {
-  return canonicalJson({
-    job,
-    facts: facts
-      .map(({ id, revision }) => ({ id, revision }))
-      .sort((a, b) => a.id.localeCompare(b.id)),
-  });
-}
-
-/** Transparent keyword overlap is navigation help, never a qualification or verification score. */
-export function matchingTerms(description: string, content: string) {
-  const stop = new Set([
-    "and",
-    "the",
-    "with",
-    "for",
-    "from",
-    "this",
-    "that",
-    "will",
-    "your",
-    "you",
-    "our",
-    "are",
-    "have",
-    "has",
-    "was",
-    "work",
-    "role",
-    "team",
-    "experience",
-  ]);
-  const terms = new Set(
-    description.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}+#.-]{2,}/gu) ?? [],
-  );
-  const words = new Set(content.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}+#.-]{2,}/gu) ?? []);
-  return [...terms].filter((term) => !stop.has(term) && words.has(term)).slice(0, 20);
+  const revisions = facts.map(({ id, revision }) => [id, revision] as const);
+  revisions.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return fingerprint(JSON.stringify([job.id, job.role, job.description, revisions]));
 }

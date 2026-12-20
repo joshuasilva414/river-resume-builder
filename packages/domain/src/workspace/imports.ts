@@ -102,3 +102,33 @@ export function resolveImportPreview(
   });
   return factImportPreviewSchema.parse({ contexts, facts });
 }
+
+export const lineKindSchema = z.enum(["bullet", "skill", "text"]);
+const lineFields = {
+  bullet: { key: "highlights", label: "Accomplishment" },
+  skill: { key: "skills", label: "Skill" },
+  text: { key: "detail", label: "Detail" },
+};
+
+export function factsFromLines(text: string, kind: z.infer<typeof lineKindSchema>) {
+  const facts = [];
+  for (const [index, line] of text.split(/\r\n?|\n/).entries()) {
+    const content = (kind === "bullet" ? line.trimStart().replace(/^[-*•]\s+/, "") : line).trim();
+    if (!content) continue;
+    if (facts.length === 500) throw Error("Import up to 500 nonempty lines at a time.");
+    const fact = candidateFactSchema.safeParse({
+      id: newIdentity(),
+      ...lineFields[kind],
+      contextId: null,
+      sourceId: null,
+      value: typedValueFromText(kind, content),
+    });
+    if (!fact.success)
+      throw Error(
+        `Line ${index + 1} is too long. Use up to ${kind === "skill" ? 500 : 20000} characters per line.`,
+      );
+    facts.push(fact.data);
+  }
+  if (!facts.length) throw Error("Enter at least one line with a value.");
+  return facts;
+}

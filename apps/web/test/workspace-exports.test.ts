@@ -96,6 +96,15 @@ it("archives frozen bytes idempotently, isolates owners, and rejects text loss a
     state: "Complete",
     id: input.id,
   });
+  expect(await repository.listWorkspaceExports(ownerId, resumeId)).toEqual([
+    {
+      id: input.id,
+      pages: 1,
+      byteLength: bytes.length,
+      state: "Complete",
+      createdAt: expect.any(Number),
+    },
+  ]);
   const object = await run(readWorkspacePdf(env, input.id));
   expect(new Uint8Array(await object.arrayBuffer())).toEqual(bytes);
   await expect(repository.getWorkspaceExport(newId(), input.id)).rejects.toMatchObject({

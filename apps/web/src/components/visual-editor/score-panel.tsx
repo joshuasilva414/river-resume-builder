@@ -11,21 +11,28 @@ import {
 } from "@river/domain/workspace";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
+import { useScoringAllowance } from "~/components/scoring/allowance";
 import { Button } from "~/components/ui/button";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "~/components/ui/dialog";
-import { inputClass, ValueInput } from "~/components/workspace/value-input";
 import {
-  getWorkspaceAnalyses,
-  getWorkspaceScoringAllowance,
-  requestWorkspaceScore,
-} from "~/server/workspace-analysis-functions";
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "~/components/ui/dialog";
+import { inputClass, ValueInput } from "~/components/workspace/value-input";
+import { getWorkspaceAnalyses, requestWorkspaceScore } from "~/server/workspace-analysis-functions";
 import type { WorkspaceScoreRequest } from "~/server/workspace-scoring";
+import { useDialogFocus } from "./editor-keys";
+import { JobPicker } from "./job-picker";
+import type { PdfSelection } from "./pdf/selection";
 import { type GeneratedPdf, usePdf } from "./pdf/use-pdf";
 import {
   initialScoreFixtures,
   type ScoreFixture,
   scoreFixtureStorageSchema,
 } from "./score-fixtures";
+import { checkScoreInputs, ScoreInputs } from "./score-inputs";
 import { ScorecardResults } from "./scorecard-results";
 import type { EditorController } from "./use-editor-controller";
 
@@ -100,15 +107,20 @@ export function ScorePanel({
   id,
   ownerId,
   controller: c,
+  resumePdf,
+  edit,
   onClose,
 }: {
   id: string;
   ownerId: string;
   controller: EditorController;
+  resumePdf: ReturnType<typeof usePdf>;
+  edit: (selection: PdfSelection) => void;
   onClose: () => void;
 }) {
   const templateMode = c.mode === "template",
     template = c.resume.template.document;
+  const dialogFocus = useDialogFocus();
   const storageKey = `river.score-fixtures.v1.${ownerId}.${id}`;
   const [fixtures, setFixtures] = useState<ScoreFixture[]>(() =>
     initialScoreFixtures(template, id, c.draft.revision),
@@ -157,11 +169,11 @@ export function ScorePanel({
         );
       }
   }, [fixtures, ready, storageKey, templateMode]);
-  const resumePdf = usePdf(!templateMode ? c.resume : null);
   const first = usePdf(templateMode && ready ? (fixtures[0]?.resume ?? null) : null),
     second = usePdf(templateMode && ready ? (fixtures[1]?.resume ?? null) : null),
     third = usePdf(templateMode && ready ? (fixtures[2]?.resume ?? null) : null);
   const pdfs = templateMode ? [first, second, third] : [resumePdf];
+  const samples = pdfs.map(checkScoreInputs);
   const analyses = useQuery({
     queryKey: ["workspace", "analyses", id],
     queryFn: async () => {
@@ -170,14 +182,12 @@ export function ScorePanel({
       return result.value;
     },
   });
-  const allowance = useQuery({
-    queryKey: ["workspace", "scoring-allowance"],
-    queryFn: async () => {
-      const result = await getWorkspaceScoringAllowance();
-      if (!result.ok) throw Error(result.error.title);
-      return result.value;
-    },
-  });
+  const allowance = useScoringAllowance();
+  const available = allowance.data;
+  const overQuota = available?.remaining != null && available.remaining < pdfs.length;
+  const scores = analyses.data?.filter(
+    (run) => run.kind === (templateMode ? "template-score" : "resume-score"),
+  );
   const key = JSON.stringify(templateMode ? fixtures : c.resume),
     stale = submitted !== null && submitted !== key;
   const updateFixture = (resume: Resume) => {
@@ -257,27 +267,19 @@ export function ScorePanel({
         if (!open) onClose();
       }}
     >
-      <DialogContent className="max-h-[88vh] overflow-auto sm:max-w-4xl">
+      <DialogContent
+        {...dialogFocus}
+        className={`max-h-[88dvh] overflow-auto ${templateMode ? "sm:max-w-4xl" : "sm:max-w-2xl"}`}
+      >
         <DialogHeader>
-          <DialogTitle className="font-serif text-3xl font-normal">
+          <DialogTitle className="text-2xl font-medium">
             {templateMode ? "Template" : "Résumé"} scorecard
           </DialogTitle>
+          <DialogDescription>
+            Compare the PDF text with the job description. Scores don’t check factual accuracy or
+            page layout.
+          </DialogDescription>
         </DialogHeader>
-        <p className="text-sm text-muted-foreground">
-          Optional feedback on submitted text. This does not assess PDF appearance or factual
-          verification. Saving and exporting remain available if scoring fails.
-        </p>
-        {allowance.data && (
-          <p className="text-xs text-muted-foreground">
-            {allowance.data.exempt
-              ? "Administrator scoring allowance"
-              : `${allowance.data.remaining} of ${allowance.data.limit} results remaining · resets at midnight UTC`}
-            .{" "}
-            {templateMode
-              ? "This scorecard uses three results."
-              : "This scorecard uses one result."}
-          </p>
-        )}
         {storageError && (
           <p role="alert" className="text-xs text-amber-800">
             {storageError}
@@ -395,47 +397,67 @@ export function ScorePanel({
             </Button>
           </section>
         ) : (
-          <p className="text-sm">
-            {c.resume.job
-              ? `Captured job: ${c.resume.job.title}`
-              : "Select a job target in the editor before scoring."}
-          </p>
+          <fieldset className="min-w-0 rounded-lg border p-1" disabled={busy}>
+            <JobPicker controller={c} inDialog />
+            {!c.resume.job && (
+              <p className="px-2 pb-2 text-xs text-muted-foreground">
+                Choose a job to link it to this résumé and check the posting.
+              </p>
+            )}
+          </fieldset>
         )}
-        <div className="space-y-2">
-          {pdfs.map((pdf, index) => (
-            <p
+        <div className="space-y-3">
+          {samples.map((sample, index) => (
+            <ScoreInputs
               key={templateMode ? fixtures[index]?.id : id}
-              role="status"
-              className="text-xs text-muted-foreground"
-            >
-              {templateMode ? `${fixtures[index]?.name}: ` : ""}
-              {pdf.pending
-                ? "Rendering and checking complete text…"
-                : (pdf.error ??
-                  (pdf.fresh
-                    ? `${pdf.result?.text.length ?? 0}/6,000 résumé characters · PDF text check passed`
-                    : "Waiting for current PDF…"))}
-            </p>
+              sample={sample}
+              name={templateMode ? fixtures[index]?.name : undefined}
+              edit={templateMode ? undefined : edit}
+            />
           ))}
-          <p className="text-xs text-muted-foreground">
-            Each captured job description must be within 4,000 characters. River does not truncate
-            scoring inputs.
-          </p>
         </div>
-        <Button
-          disabled={
-            busy ||
-            pdfs.some((pdf) => !pdf.fresh) ||
-            (templateMode ? fixtures.some((fixture) => !fixture.mapped) : !c.resume.job)
-          }
-          onClick={() => void launch()}
-        >
-          {busy
-            ? "Requesting scorecard…"
-            : attempt.current
-              ? "Retry captured request"
-              : "Request scorecard"}
-        </Button>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
+          <p className="min-w-48 flex-1 text-xs leading-5 text-muted-foreground" role="status">
+            {allowance.isPending ? (
+              "Checking allowance…"
+            ) : allowance.error ? (
+              "Couldn’t check your scoring allowance."
+            ) : !available?.configured ? (
+              "Scoring isn’t connected in this workspace. You can still edit and export."
+            ) : overQuota ? (
+              "Not enough scores left. Your allowance resets at midnight UTC."
+            ) : (
+              <>
+                {templateMode ? "Uses three scores." : "Uses one score."}{" "}
+                {available.exempt
+                  ? "Unlimited for administrators."
+                  : `${available.remaining} of ${available.limit} left until midnight UTC.`}
+              </>
+            )}
+          </p>
+          {allowance.error && !available ? (
+            <Button variant="outline" onClick={() => void allowance.refetch()}>
+              Try again
+            </Button>
+          ) : (
+            <Button
+              disabled={
+                busy ||
+                !available?.configured ||
+                (overQuota && !attempt.current) ||
+                samples.some(({ check }) => !check?.allowed) ||
+                (templateMode ? fixtures.some((fixture) => !fixture.mapped) : !c.resume.job)
+              }
+              onClick={() => void launch()}
+            >
+              {busy
+                ? "Requesting scorecard…"
+                : attempt.current
+                  ? "Retry captured request"
+                  : "Request scorecard"}
+            </Button>
+          )}
+        </div>
         {attempt.current && !busy && (
           <Button
             variant="ghost"
@@ -448,32 +470,38 @@ export function ScorePanel({
           </Button>
         )}
         <section className="space-y-3 border-t pt-5">
-          <h3 className="font-serif text-2xl font-normal">Retained scorecards</h3>
-          {analyses.data
-            ?.filter((run) => run.kind === (templateMode ? "template-score" : "resume-score"))
-            .map((run) => (
-              <details key={run.id} className="rounded border p-4" open>
-                <summary className="cursor-pointer text-sm">
-                  {new Date(run.createdAt).toLocaleString()} · {run.state}
-                </summary>
-                <div className="mt-4 space-y-4">
-                  {run.error && <p className="text-sm text-destructive">{run.error}</p>}
-                  {run.result && <ScorecardResults result={run.result} />}
-                  <details>
-                    <summary className="cursor-pointer text-xs text-muted-foreground">
-                      Captured inputs and rendering metadata
-                    </summary>
-                    <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-all text-xs">
-                      {run.input}
-                      {"\n"}
-                      {run.metadata}
-                    </pre>
-                  </details>
-                </div>
-              </details>
-            ))}
-          {!analyses.data?.some((run) => run.kind.endsWith("-score")) && (
-            <p className="text-sm text-muted-foreground">No scorecards saved yet.</p>
+          <h3 className="text-xl font-medium">Saved scorecards</h3>
+          {scores?.map((run, index) => (
+            <details key={run.id} className="rounded border p-4" open={index === 0}>
+              <summary className="cursor-pointer text-sm">
+                {new Date(run.createdAt).toLocaleString()} · {run.state}
+              </summary>
+              <div className="mt-4 space-y-4">
+                {run.error && <p className="text-sm text-destructive">{run.error}</p>}
+                {run.result && <ScorecardResults result={run.result} />}
+                <details>
+                  <summary className="cursor-pointer text-xs text-muted-foreground">
+                    Captured inputs and rendering metadata
+                  </summary>
+                  <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-all text-xs">
+                    {run.input}
+                    {"\n"}
+                    {run.metadata}
+                  </pre>
+                </details>
+              </div>
+            </details>
+          ))}
+          {analyses.isPending ? (
+            <p className="text-sm text-muted-foreground">Loading scorecards…</p>
+          ) : analyses.error ? (
+            <Button variant="outline" size="sm" onClick={() => void analyses.refetch()}>
+              Retry loading scorecards
+            </Button>
+          ) : (
+            !scores?.length && (
+              <p className="text-sm text-muted-foreground">No scorecards saved yet.</p>
+            )
           )}
         </section>
       </DialogContent>

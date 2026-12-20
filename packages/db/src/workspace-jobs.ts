@@ -40,6 +40,15 @@ export function createWorkspaceJobRepository(db: Database) {
         .orderBy(desc(jobs.updatedAt))
         .limit(100);
     },
+    async selectedJobFactIds(ownerId: string, id: string) {
+      const [row] = await db
+        .select({ factIds: jobFactSelections.factIds })
+        .from(jobs)
+        .innerJoin(jobFactSelections, eq(jobs.id, jobFactSelections.jobId))
+        .where(and(eq(jobs.ownerId, ownerId), eq(jobs.id, id)))
+        .limit(1);
+      return row?.factIds ?? [];
+    },
     async getWorkspaceJob(ownerId: string, id: string) {
       const row = (
         await db

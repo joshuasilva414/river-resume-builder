@@ -1,383 +1,227 @@
-import {
-  bindGroup,
-  type ContentNode,
-  cloneContent,
-  contentFromFacts,
-  type EntryDefinition,
-  findContent,
-  mapContent,
-  mapIntoDefinition,
-  newIdentity,
-  populated,
-  valueSpans,
-} from "@river/domain/workspace";
-import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { type ContentNode, cloneContent } from "@river/domain/workspace";
+import { ArrowUpRight, FileCheck, Layers, Plus } from "lucide-react";
+import { memo, useMemo, useState } from "react";
 import { Button } from "~/components/ui/button";
-import { useRecordCommands, useRecords } from "~/components/workspace/queries";
-import { inputClass, ValueText } from "~/components/workspace/value-input";
-import { importWorkspaceFacts } from "~/server/workspace";
-import { FieldMapping } from "./field-mapping";
-import { contentPath } from "./projection";
+import { useRecords } from "~/components/workspace/queries";
+import { contentText } from "./content-labels";
+import { DraftReview } from "./draft-review";
+import { openDialog } from "./editor-keys";
+import { FactChoices, SourceSearch } from "./fact-choices";
+import { InsertReview, type ReviewSource } from "./insert-review";
+import { SelectionControls } from "./selection-controls";
+import { SuggestionPanel } from "./suggestion-panel";
 import type { EditorController } from "./use-editor-controller";
 
-function insertionNodes(source: ContentNode, definition: EntryDefinition): ContentNode[] {
-  if (source.kind === "field") return [source];
-  const groupField = definition.fields.find(
-    (field) =>
-      field.type === "group" &&
-      (field.key === source.key || field.definitionId === source.definitionId),
+type SourceTab = "content" | "facts" | "unused";
+
+const ContentList = memo(function ContentList({
+  items,
+  query,
+  unused,
+  prepare,
+}: {
+  items: { id: string; name: string; node: ContentNode }[];
+  query: string;
+  unused: boolean;
+  prepare: (source: ReviewSource) => void;
+}) {
+  const [limit, setLimit] = useState(25);
+  const index = useMemo(
+    () =>
+      items.map((item) => ({
+        ...item,
+        preview: contentText(item.node),
+      })),
+    [items],
   );
-  if (groupField) return [{ ...source, key: groupField.key }];
-  if (mapIntoDefinition(source.children, definition).accepted.length) return source.children;
-  return definition.fields.some((field) => field.type === "group") ? [source] : source.children;
-}
-export function ContentPanel({ controller: c }: { controller: EditorController }) {
-  const library = useRecords("content"),
-    facts = useRecords("fact"),
-    commands = useRecordCommands();
-  const [tab, setTab] = useState<"content" | "facts">("content"),
-    [error, setError] = useState<string | null>(null),
-    [mapping, setMapping] = useState<{
-      source: ContentNode;
-      targetId: string;
-      before: string;
-      fields: Record<string, string>;
-      fromUnused: string | null;
-    } | null>(null),
-    [selectedFacts, setSelectedFacts] = useState<string[]>([]),
-    [search, setSearch] = useState("");
-  const parent =
-    c.content?.kind === "group"
-      ? c.content
-      : c.content
-        ? contentPath(c.resume.sections, c.content.id).at(-2)
-        : undefined;
-  const target = parent?.kind === "group" ? parent : undefined;
-  const mappedTarget = mapping ? findContent(c.resume.sections, mapping.targetId) : target;
-  const definition = c.resume.template.document.definitions.find(
-    (item) => item.id === (mappedTarget?.kind === "group" ? mappedTarget.definitionId : null),
+  const filtered = useMemo(
+    () =>
+      query
+        ? index.filter(({ name, preview }) => `${name} ${preview}`.toLowerCase().includes(query))
+        : index,
+    [index, query],
   );
-  const prepare = (node: ContentNode, fromUnused = false) => {
-    if (!target) return;
-    setMapping({
-      source: fromUnused ? structuredClone(node) : cloneContent(node),
-      fromUnused: fromUnused ? node.id : null,
-      targetId: target.id,
-      before: JSON.stringify(target),
-      fields: {},
-    });
-    setError(null);
-  };
-  const saveFacts = async () => {
-    if (!c.content) return;
-    const leaves = (node: ContentNode): ContentNode[] =>
-      node.kind === "field" ? [node] : node.children.flatMap(leaves);
-    const id = newIdentity(),
-      values = leaves(c.content).flatMap((node) =>
-        node.kind === "field" && populated(node.value)
-          ? [
-              {
-                id: newIdentity(),
-                key: node.key,
-                label: node.label || node.key,
-                value: node.value,
-                contextId: c.content?.kind === "group" ? id : null,
-                sourceId: null,
-              },
-            ]
-          : [],
-      );
-    if (!values.length) {
-      setError("This block has no populated values to save.");
-      return;
-    }
-    const result = await importWorkspaceFacts({
-      data: {
-        idempotencyKey: newIdentity(),
-        contexts:
-          c.content.kind === "group" ? [{ id, label: c.content.label, kind: "custom" }] : [],
-        facts: values,
-      },
-    });
-    if (!result.ok) setError(result.error.title);
-    else {
-      await facts.refetch();
-      setError(null);
-    }
-  };
-  return (
-    <aside className="visual-inspector space-y-5" aria-label="Résumé content controls">
-      <h2 className="font-serif text-2xl font-normal">{c.content?.label ?? "Your content"}</h2>
-      <p className="text-xs leading-5 text-muted-foreground">
-        Select a section or entry to insert content. Double-click a field to edit. Layout is
-        supplied by the captured template.
+  if (!items.length)
+    return (
+      <div className="space-y-2 px-2 py-3 text-[13px] leading-5 text-muted-foreground">
+        <p>
+          Your library is empty. Select a block on the page and choose Save a copy to reuse it here.
+        </p>
+        <a
+          href="/content"
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+        >
+          Open content library <ArrowUpRight className="size-3.5" />
+        </a>
+      </div>
+    );
+  if (!filtered.length)
+    return (
+      <p role="status" className="p-2 text-[13px] text-muted-foreground">
+        No matches. Try another search.
       </p>
-      {error && (
-        <p role="alert" className="text-sm text-destructive">
-          {error}
+    );
+  return (
+    <>
+      {unused && (
+        <p className="px-2 pb-2 text-xs leading-5 text-muted-foreground">
+          These values stay with this résumé and don’t appear in the PDF.
         </p>
       )}
-      {c.content && (
-        <>
-          <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" onClick={() => c.moveBy(-1)}>
-              <ArrowUp />
-              Up
-            </Button>
-            <Button size="sm" variant="outline" onClick={() => c.moveBy(1)}>
-              <ArrowDown />
-              Down
-            </Button>
-            <Button size="sm" variant="outline" onClick={c.remove}>
-              <Trash2 />
-              Remove
-            </Button>
-          </div>
-          <div className="flex flex-col gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={async () => {
-                if (!c.content) return;
-                try {
-                  await commands.save.mutateAsync({
-                    id: newIdentity(),
-                    revision: 0,
-                    idempotencyKey: newIdentity(),
-                    payload: {
-                      kind: "content",
-                      data: {
-                        version: 1,
-                        name: c.content.label || "Saved content",
-                        content: cloneContent(c.content),
-                      },
-                    },
-                  });
-                  setError(null);
-                } catch (error) {
-                  setError(error instanceof Error ? error.message : "Unable to save content.");
-                }
-              }}
+      <ul className="divide-y divide-border/70">
+        {filtered.slice(0, limit).map(({ id, name, node, preview }) => (
+          <li key={id} className="py-1">
+            <button
+              type="button"
+              className="group block w-full space-y-1.5 rounded-md px-2 py-2.5 text-left hover:bg-muted"
+              aria-label={`Preview ${name}`}
+              aria-haspopup="dialog"
+              onClick={openDialog(() =>
+                prepare({
+                  name,
+                  node: unused ? node : cloneContent(node),
+                  unusedId: unused ? node.id : undefined,
+                }),
+              )}
             >
-              Save block to library
-            </Button>
-            <Button size="sm" variant="outline" onClick={() => void saveFacts()}>
-              Save information to Fact Bank
-            </Button>
-          </div>
-        </>
+              <span className="flex items-start justify-between gap-3">
+                <span className="line-clamp-2 text-[13px] font-semibold leading-5 [overflow-wrap:anywhere]">
+                  {name}
+                </span>
+                <Plus className="mt-0.5 size-4 shrink-0 text-muted-foreground group-hover:text-primary" />
+              </span>
+              <span className="line-clamp-2 text-xs leading-[1.55] text-muted-foreground [overflow-wrap:anywhere]">
+                {preview || "Empty block"}
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {filtered.length > limit && (
+        <Button variant="ghost" size="sm" className="w-full" onClick={() => setLimit(limit + 25)}>
+          Show more ({filtered.length - limit})
+        </Button>
       )}
-      {target && definition && (
-        <div className="space-y-2">
-          {definition.fields
-            .filter((field) => field.repeat)
-            .map((field) => (
-              <Button
-                key={field.id}
-                className="w-full"
-                size="sm"
-                variant="outline"
-                onClick={() => c.commands.add(target.id, field.key)}
-              >
-                <Plus />
-                Add blank {field.label.toLowerCase()}
-              </Button>
-            ))}
+    </>
+  );
+});
+
+export function ContentPanel({ id, controller: c }: { id: string; controller: EditorController }) {
+  const [source, setSource] = useState<SourceTab>("content");
+  const [review, setReview] = useState<ReviewSource | null>(null);
+  const [selectedFacts, setSelectedFacts] = useState<string[]>([]);
+  const [search, setSearch] = useState("");
+  const unused = c.resume.unused;
+  const tab = source === "unused" && !unused.length ? "content" : source;
+  const library = useRecords("content", tab === "content");
+  const items = useMemo(
+    () =>
+      tab === "unused"
+        ? unused.map((node) => ({ id: node.id, name: node.label || node.key, node }))
+        : (library.data ?? []).map((row) => ({
+            id: row.id,
+            name: row.data.name,
+            node: row.data.content,
+          })),
+    [library.data, unused, tab],
+  );
+  const query = search.trim().toLowerCase();
+  const switchTab = (next: SourceTab) => {
+    setSource(next);
+    setSearch("");
+  };
+  if (c.suggestionTarget)
+    return <SuggestionPanel key={c.suggestionTarget} id={id} controller={c} />;
+  return (
+    <aside className="visual-inspector editor-content" aria-label="Résumé content controls">
+      {c.content ? (
+        <SelectionControls controller={c} notify={c.notify} />
+      ) : (
+        <section className="space-y-1 px-5 pt-6">
+          <h2 className="text-[22px] font-medium">Saved content</h2>
+          <p className="text-[13px] leading-5 text-muted-foreground">
+            Preview an item to choose where it goes.
+          </p>
+          <DraftReview controller={c} />
+        </section>
+      )}
+      <div className="space-y-3 px-5 pt-4 pb-2">
+        <div className="editor-sources">
+          <button
+            type="button"
+            aria-pressed={tab === "content"}
+            onClick={() => switchTab("content")}
+          >
+            {!unused.length && <Layers />} Library
+          </button>
+          <button type="button" aria-pressed={tab === "facts"} onClick={() => switchTab("facts")}>
+            {!unused.length && <FileCheck />} Facts
+            {selectedFacts.length > 0 && ` (${selectedFacts.length})`}
+          </button>
+          {unused.length > 0 && (
+            <button
+              type="button"
+              aria-pressed={tab === "unused"}
+              onClick={() => switchTab("unused")}
+            >
+              Unused ({unused.length})
+            </button>
+          )}
+        </div>
+        <SourceSearch
+          label="Search insertable content"
+          placeholder={
+            tab === "content"
+              ? "Search library"
+              : tab === "unused"
+                ? "Search unused content"
+                : "Search facts or context"
+          }
+          value={search}
+          onChange={setSearch}
+        />
+      </div>
+      {tab === "facts" ? (
+        <FactChoices
+          job={c.resume.job}
+          sections={c.resume.sections}
+          query={query}
+          selectedFacts={selectedFacts}
+          setSelectedFacts={setSelectedFacts}
+          prepare={setReview}
+        />
+      ) : (
+        <div className="editor-source-list" key={tab}>
+          {tab === "content" && library.isPending ? (
+            <p role="status" className="p-2 text-xs">
+              Loading library…
+            </p>
+          ) : tab === "content" && library.error ? (
+            <p role="alert" className="p-2 text-xs text-destructive">
+              {library.error.message}
+            </p>
+          ) : (
+            <ContentList
+              items={items}
+              query={query}
+              unused={tab === "unused"}
+              prepare={setReview}
+            />
+          )}
         </div>
       )}
-      {mapping && definition ? (
-        <section className="space-y-4 border-t pt-4">
-          <p className="text-xs uppercase text-primary">Insert reusable content</p>
-          <h3 className="font-serif text-2xl font-normal">Match the fields.</h3>
-          <p className="text-xs leading-5 text-muted-foreground">
-            Compatible keys and types match automatically. Unused values stay with this résumé.
-          </p>
-          <FieldMapping
-            nodes={insertionNodes(mapping.source, definition)}
-            definition={definition}
-            template={c.resume.template.document}
-            mapping={mapping.fields}
-            onChange={(fields) => setMapping({ ...mapping, fields })}
-          />
-          <Button
-            className="w-full"
-            onClick={() => {
-              const current = findContent(c.resume.sections, mapping.targetId);
-              if (current?.kind !== "group" || JSON.stringify(current) !== mapping.before) {
-                setError("The destination changed. Close this preview and select it again.");
-                return;
-              }
-              const nodes = insertionNodes(mapping.source, definition);
-              const mapped = mapIntoDefinition(nodes, definition, mapping.fields),
-                unused = [...mapped.unused];
-              const accepted = mapped.accepted.map((node) => {
-                if (node.kind !== "group") return node;
-                const field = definition.fields.find((field) => field.key === node.key);
-                if (!field?.definitionId) return node;
-                const bound = bindGroup(
-                  node,
-                  c.resume.template.document,
-                  field.definitionId,
-                  mapping.fields,
-                );
-                unused.push(...bound.unused);
-                return bound.group;
-              });
-              c.updateResume((resume) => ({
-                ...resume,
-                sections: mapContent(resume.sections, current.id, (node) =>
-                  node.kind === "group"
-                    ? {
-                        ...node,
-                        children: [
-                          ...node.children.filter(
-                            (child) =>
-                              !accepted.some(
-                                (item) =>
-                                  item.key === child.key &&
-                                  !definition.fields.find((field) => field.key === child.key)
-                                    ?.repeat,
-                              ),
-                          ),
-                          ...accepted,
-                        ],
-                      }
-                    : node,
-                ),
-                unused: [
-                  ...resume.unused.filter((node) => node.id !== mapping.fromUnused),
-                  ...unused,
-                ],
-              }));
-              setMapping(null);
-              setSelectedFacts([]);
-            }}
-          >
-            Insert mapped content
-          </Button>
-          <Button variant="ghost" className="w-full" onClick={() => setMapping(null)}>
-            Cancel
-          </Button>
-        </section>
-      ) : (
-        <section className="space-y-3 border-t pt-4">
-          <div className="flex gap-2">
-            <Button
-              size="sm"
-              variant={tab === "content" ? "secondary" : "ghost"}
-              onClick={() => setTab("content")}
-            >
-              Library
-            </Button>
-            <Button
-              size="sm"
-              variant={tab === "facts" ? "secondary" : "ghost"}
-              onClick={() => setTab("facts")}
-            >
-              Facts
-            </Button>
-          </div>
-          <input
-            aria-label="Search insertable content"
-            className={inputClass}
-            placeholder="Search…"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-          />
-          {tab === "content" ? (
-            (library.data
-              ?.filter((row) => row.kind === "content")
-              .filter((row) =>
-                JSON.stringify(row.data).toLowerCase().includes(search.toLowerCase()),
-              )
-              .map((row) => (
-                <button
-                  key={row.id}
-                  type="button"
-                  className="block w-full rounded border p-3 text-left text-sm disabled:opacity-50"
-                  disabled={!target}
-                  onClick={() => prepare(row.data.content)}
-                >
-                  {row.data.name}
-                </button>
-              )) ?? <p className="text-xs">Loading content…</p>)
-          ) : (
-            <>
-              {facts.data
-                ?.filter((row) => row.kind === "fact")
-                .filter((row) =>
-                  `${row.data.label} ${valueSpans(row.data.value)
-                    .map((span) => span.text)
-                    .join("")}`
-                    .toLowerCase()
-                    .includes(search.toLowerCase()),
-                )
-                .map((row) => (
-                  <label key={row.id} className="flex gap-2 rounded border p-3 text-xs">
-                    <input
-                      type="checkbox"
-                      checked={selectedFacts.includes(row.id)}
-                      onChange={() =>
-                        setSelectedFacts(
-                          selectedFacts.includes(row.id)
-                            ? selectedFacts.filter((id) => id !== row.id)
-                            : [...selectedFacts, row.id],
-                        )
-                      }
-                    />
-                    <span>
-                      {row.data.label}
-                      <span className="mt-1 block text-muted-foreground">
-                        <ValueText value={row.data.value} />
-                      </span>
-                    </span>
-                  </label>
-                ))}
-              <Button
-                disabled={!target || !selectedFacts.length}
-                onClick={() =>
-                  prepare(
-                    contentFromFacts(
-                      facts.data
-                        ?.filter((row) => row.kind === "fact")
-                        .filter((row) => selectedFacts.includes(row.id))
-                        .map((row) => row.data) ?? [],
-                      "Selected facts",
-                    ),
-                  )
-                }
-              >
-                Insert selected facts
-              </Button>
-            </>
-          )}
-          {((tab === "content" && !library.data?.length) ||
-            (tab === "facts" && !facts.data?.length)) && (
-            <p className="text-xs leading-5 text-muted-foreground">
-              Nothing saved here yet. You can author directly in the résumé.
-            </p>
-          )}
-        </section>
-      )}
-      {!!c.resume.unused.length && (
-        <section className="space-y-2 border-t pt-4">
-          <h3 className="text-sm font-medium">Unused content · {c.resume.unused.length}</h3>
-          <p className="text-xs text-muted-foreground">
-            These values are retained and do not print.
-          </p>
-          {c.resume.unused.map((node) => (
-            <button
-              key={node.id}
-              type="button"
-              disabled={!target}
-              className="block w-full rounded border p-2 text-left text-xs"
-              onClick={() => prepare(node, true)}
-            >
-              {node.label || node.key}
-            </button>
-          ))}
-        </section>
+      {review && (
+        <InsertReview
+          controller={c}
+          source={review}
+          onClose={() => setReview(null)}
+          onInsert={() => {
+            setReview(null);
+            if (tab === "facts") setSelectedFacts([]);
+          }}
+        />
       )}
     </aside>
   );
