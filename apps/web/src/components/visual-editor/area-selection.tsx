@@ -28,8 +28,15 @@ export function AreaSelection({
     cancel = useRef<(() => void) | null>(null);
   useEffect(() => () => cancel.current?.(), []);
   const start = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!enabled) {
+      if (
+        event.target instanceof Element &&
+        !event.target.closest(".visual-node, .visual-field-popover")
+      )
+        onSelection([]);
+      return;
+    }
     if (
-      !enabled ||
       event.button !== 0 ||
       !(event.target instanceof Element) ||
       event.target.closest("button,input,select,textarea,fieldset") ||
@@ -40,15 +47,15 @@ export function AreaSelection({
     event.stopPropagation();
     const surface = event.currentTarget,
       id = event.pointerId,
-      origin = { x: event.clientX + window.scrollX, y: event.clientY + window.scrollY },
+      origin = { x: event.clientX + surface.scrollLeft, y: event.clientY + surface.scrollTop },
       previous = selection;
     let moved = false,
       next: EditorSelection[] = [];
     surface.setPointerCapture(id);
     const move = (event: PointerEvent) => {
       if (event.pointerId !== id) return;
-      const x = origin.x - window.scrollX,
-        y = origin.y - window.scrollY;
+      const x = origin.x - surface.scrollLeft,
+        y = origin.y - surface.scrollTop;
       if (!moved && Math.hypot(event.clientX - x, event.clientY - y) < 5) return;
       moved = true;
       const bounds = {

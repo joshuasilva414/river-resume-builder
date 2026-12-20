@@ -26,10 +26,18 @@ export function documentDropAtPoint(
   const bottom = Math.max(...targets.map((target) => target.bottom));
   if (point.x < left - 24 || point.x > right + 24 || point.y < top - 16 || point.y > bottom + 16)
     return null;
+  // Wrapped skills and links can share an x coordinate. Resolve the row first, including its edges.
+  let row = targets;
+  if (horizontal) {
+    const distance = (item: DocumentDragRect) =>
+      Math.max(item.top - point.y, point.y - item.bottom, 0);
+    const nearest = Math.min(...targets.map(distance));
+    row = targets.filter((item) => distance(item) === nearest);
+  }
   const coordinate = horizontal ? point.x : point.y;
   const start = (target: DocumentDragRect) => (horizontal ? target.left : target.top);
   const end = (target: DocumentDragRect) => (horizontal ? target.right : target.bottom);
-  const target = targets.reduce((best, item) => {
+  const target = row.reduce((best, item) => {
     const distance = (rect: DocumentDragRect) =>
       Math.max(start(rect) - coordinate, coordinate - end(rect), 0);
     return distance(item) < distance(best) ? item : best;
@@ -37,8 +45,8 @@ export function documentDropAtPoint(
   if (target.id === sourceId) return null;
   const position: DocumentDropPosition =
     coordinate < (start(target) + end(target)) / 2 ? "before" : "after";
-  const index = targets.indexOf(target);
-  const neighbor = targets[index + (position === "before" ? -1 : 1)];
+  const index = row.indexOf(target);
+  const neighbor = row[index + (position === "before" ? -1 : 1)];
   const edge =
     position === "before"
       ? neighbor
@@ -88,29 +96,32 @@ export function documentStartDrag(
   let status: HTMLDivElement | null = null;
   let landing: ReturnType<typeof documentDropAtPoint> = null;
   let ghostWidth = 0;
+  let targets: DocumentDragTarget[] = [];
   handle.setPointerCapture(pointerId);
 
   const render = () => {
     if (!ghost || !line || !status) return;
-    const targets = options
-      .targets()
-      .filter((target) => target.element.getBoundingClientRect().height > 0);
     landing = documentDropAtPoint(
       options.sourceId,
-      targets.map((target) => {
+      targets.flatMap((target) => {
         const { left, right, top, bottom } = target.element.getBoundingClientRect();
-        return { id: target.id, left, right, top, bottom };
+        return bottom > top ? [{ id: target.id, left, right, top, bottom }] : [];
       }),
       point,
       options.horizontal,
     );
     const target = targets.find((item) => item.id === landing?.id);
-    status.textContent =
+    const message =
       landing && target
         ? `${landing.position === "before" ? "Before" : "After"} ${target.label} · Release to move`
         : options.hint;
-    ghost.style.left = `${Math.max(8, Math.min(point.x + 20, window.innerWidth - ghostWidth - 8))}px`;
-    ghost.style.top = `${Math.max(8, Math.min(point.y + 20, window.innerHeight - Math.min(ghost.offsetHeight, 350) - 8))}px`;
+    if (status.textContent !== message) status.textContent = message;
+    const height = ghost.offsetHeight;
+    const x =
+      point.x + ghostWidth + 28 < window.innerWidth ? point.x + 20 : point.x - ghostWidth - 20;
+    const y = point.y + height + 28 < window.innerHeight ? point.y + 20 : point.y - height - 20;
+    ghost.style.left = `${Math.max(8, x)}px`;
+    ghost.style.top = `${Math.max(8, y)}px`;
     line.hidden = !landing;
     if (landing)
       Object.assign(line.style, {
@@ -123,7 +134,8 @@ export function documentStartDrag(
   const lift = () => {
     moved = true;
     const rect = options.source.getBoundingClientRect();
-    ghostWidth = Math.min(rect.width, 460);
+    targets = options.targets();
+    ghostWidth = Math.max(224, Math.min(rect.width, 460));
     layer = document.createElement("div");
     layer.className = "document-drag-layer";
     layer.setAttribute("aria-hidden", "true");
@@ -164,19 +176,21 @@ export function documentStartDrag(
     document.documentElement.classList.add("document-is-dragging");
     options.select();
     render();
-    const autoScroll = () => {
+    // Briefly crossing the edge to reach the first item should not move the target under the pointer.
+    let edgeStart = 0;
+    const autoScroll = (time: number) => {
       const hovered = document.elementFromPoint(point.x, point.y);
-      const panel = hovered?.closest<HTMLElement>(".visual-tree, .visual-inspector");
-      const scrollable = panel && panel.scrollHeight > panel.clientHeight ? panel : null;
-      const bounds = scrollable?.getBoundingClientRect();
-      const top = bounds?.top ?? 0;
-      const bottom = bounds?.bottom ?? window.innerHeight;
-      const dy = point.y < top + 42 ? -10 : point.y > bottom - 42 ? 10 : 0;
-      if (dy) {
-        if (scrollable) scrollable.scrollBy(0, dy);
-        else window.scrollBy(0, dy);
-        render();
-      }
+      const panel = hovered?.closest<HTMLElement>(
+        ".visual-tree, .visual-inspector, .editor-outline-scroll, .visual-stage",
+      );
+      if (panel) {
+        const { top, bottom, left, right } = panel.getBoundingClientRect();
+        const dy = point.y < top + 42 ? -10 : point.y > bottom - 42 ? 10 : 0;
+        const dx = point.x < left + 22 ? -8 : point.x > right - 22 ? 8 : 0;
+        if (!dx && !dy) edgeStart = 0;
+        else if (!edgeStart) edgeStart = time;
+        else if (time - edgeStart > 240) panel.scrollBy(dx, dy);
+      } else edgeStart = 0;
       frame = requestAnimationFrame(autoScroll);
     };
     frame = requestAnimationFrame(autoScroll);

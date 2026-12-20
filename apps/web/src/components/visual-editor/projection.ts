@@ -1,15 +1,14 @@
 import {
   type ContentNode,
-  findContent,
+  contentResolver,
+  fieldValueSchema,
   identitySchema,
   layoutPath,
   type ResolvedNode,
-  type Resume,
-  resolveDocument,
   richTextSchema,
+  type VisualTemplate,
   visualStyleSchema,
 } from "@river/domain/workspace";
-import type { JSONContent } from "@tiptap/core";
 import { z } from "zod";
 
 export const projectionAttrsSchema = z.object({
@@ -22,6 +21,7 @@ export const projectionAttrsSchema = z.object({
   kind: z.enum(["row", "column", "text"]),
   style: visualStyleSchema,
   spans: richTextSchema,
+  value: fieldValueSchema.optional(),
   placeholder: z.string(),
   bullet: z.boolean(),
   groupRoot: z.boolean(),
@@ -37,6 +37,15 @@ export type EditorSelection = Pick<
   ProjectionAttrs,
   "id" | "layoutId" | "definitionId" | "contentId"
 >;
+export function selectionFromElement({ dataset }: HTMLElement): EditorSelection {
+  return {
+    id: dataset.visualId ?? "",
+    layoutId: dataset.layoutId ?? "",
+    definitionId: dataset.definitionId ?? "",
+    contentId: dataset.contentId ?? "",
+  };
+}
+
 export function contentPath(nodes: ContentNode[], id: string): ContentNode[] {
   for (const node of nodes) {
     if (node.id === id) return [node];
@@ -47,27 +56,70 @@ export function contentPath(nodes: ContentNode[], id: string): ContentNode[] {
   }
   return [];
 }
-export function projectDocument(resume: Resume, mode: "template" | "resume"): JSONContent {
-  const resolved = resolveDocument(resume, true);
-  const project = (view: ResolvedNode, parent?: ResolvedNode): JSONContent => {
-    const definition = resume.template.document.definitions.find(
-        (item) => item.id === view.definitionId,
-      ),
-      content = view.contentId ? findContent(resume.sections, view.contentId) : undefined;
+export function indexContent(sections: ContentNode[]) {
+  const index = new Map<string, { node: ContentNode; parent?: ContentNode }>();
+  function visit(nodes: ContentNode[], parent?: ContentNode) {
+    for (const node of nodes) {
+      index.set(node.id, { node, parent });
+      if (node.kind === "group") visit(node.children, node);
+    }
+  }
+  visit(sections);
+  return index;
+}
+
+export type ProjectedNode = {
+  type: "visualContainer" | "visualField";
+  attrs: { view: ProjectionAttrs };
+  content?: ProjectedNode[];
+};
+
+/** Section objects are immutable. Undo can revisit the same section without resolving it again. */
+export function createDocumentProjector(template: VisualTemplate, mode: "template" | "resume") {
+  const cache = new WeakMap<ContentNode, ProjectedNode>();
+  const bindings = new Map(template.sections.map((section) => [section.key, section.definitionId]));
+  return (sections: ContentNode[]) => {
+    const { resolveGroup } = contentResolver(template, true);
+    const content: ProjectedNode[] = [];
+    for (const section of sections) {
+      const cached = cache.get(section);
+      if (cached) {
+        content.push(cached);
+        continue;
+      }
+      const binding = bindings.get(section.key);
+      const resolved = binding && resolveGroup(section, binding);
+      if (!resolved) continue;
+      const node = projectSection(resolved, template, mode, indexContent([section]));
+      cache.set(section, node);
+      content.push(node);
+    }
+    return { type: "doc", content };
+  };
+}
+
+function projectSection(
+  section: ResolvedNode,
+  template: VisualTemplate,
+  mode: "template" | "resume",
+  index: ReturnType<typeof indexContent>,
+) {
+  const project = (view: ResolvedNode, parent?: ResolvedNode): ProjectedNode => {
+    const definition = template.definitions.find((item) => item.id === view.definitionId),
+      entry = view.contentId ? index.get(view.contentId) : undefined,
+      content = entry?.node;
     const groupRoot = content?.kind === "group" && definition?.layout.id === view.layoutId;
-    const path = content ? contentPath(resume.sections, content.id) : [],
-      parentContent = path.at(-2);
-    const section = groupRoot && path.length === 1;
+    const parentContent = entry?.parent;
+    const section = groupRoot && !parentContent;
     const field = definition?.fields.find((field) => field.key === view.fieldKey);
-    const layoutParent = definition
-      ? layoutPath(definition.layout, view.layoutId).at(-2)
-      : undefined;
+    const layoutParent =
+      mode === "template" && definition
+        ? layoutPath(definition.layout, view.layoutId).at(-2)
+        : undefined;
     const listItem = content?.kind === "field" && field?.repeat;
     const nestedCopy = parent?.layoutId === view.layoutId;
     const selectable =
-      mode === "template"
-        ? !nestedCopy
-        : !!(groupRoot || content?.kind === "field" || field?.repeat);
+      mode === "template" ? !nestedCopy : !!(groupRoot || content?.kind === "field");
     const canDrag =
       mode === "template"
         ? !!layoutParent || section
@@ -90,6 +142,7 @@ export function projectDocument(resume: Resume, mode: "template" | "resume"): JS
       kind: view.kind,
       style: view.style,
       spans: view.spans,
+      value: mode === "resume" && content?.kind === "field" ? content.value : undefined,
       placeholder: view.placeholder ?? "",
       bullet: !!view.bullet,
       groupRoot: !!groupRoot,
@@ -115,6 +168,5 @@ export function projectDocument(resume: Resume, mode: "template" | "resume"): JS
         : { content: view.children.map((child) => project(child, view)) }),
     };
   };
-  return { type: "doc", content: resolved.children.map((node) => project(node)) };
+  return project(section);
 }
-export const sameSelection = (a: EditorSelection, b: EditorSelection) => a.id === b.id;

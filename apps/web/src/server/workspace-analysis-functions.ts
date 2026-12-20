@@ -45,6 +45,20 @@ export const getWorkspaceJobs = createServerFn({ method: "GET" })
       "jobs:read",
     ),
   );
+export const getSelectedJobFactIds = createServerFn({ method: "GET" })
+  .validator((input: unknown) => identitySchema.parse(input))
+  .handler(({ data }) =>
+    execute(
+      bindings(),
+      getRequestHeaders(),
+      Effect.gen(function* () {
+        const actor = yield* Actor,
+          store = yield* Store;
+        return yield* attempt(() => store.selectedJobFactIds(actor.ownerId, data));
+      }),
+      "jobs:read",
+    ),
+  );
 export const getWorkspaceJob = createServerFn({ method: "GET" })
   .validator((input: unknown) => identitySchema.parse(input))
   .handler(({ data }) =>
@@ -59,14 +73,16 @@ export const getWorkspaceJob = createServerFn({ method: "GET" })
       "jobs:read",
     ),
   );
-export const getWorkspaceScoringAllowance = createServerFn({ method: "GET" }).handler(() =>
-  execute(
-    bindings(),
+export const getWorkspaceScoringAllowance = createServerFn({ method: "GET" }).handler(() => {
+  const env = bindings();
+  return execute(
+    env,
     getRequestHeaders(),
     Effect.gen(function* () {
       const actor = yield* Actor,
         store = yield* Store;
-      return yield* attempt(() => store.readScoringAllowance(actor));
+      const allowance = yield* attempt(() => store.readScoringAllowance(actor));
+      return { ...allowance, configured: !!env.ATS_SCREENER_ORIGIN };
     }),
-  ),
-);
+  );
+});

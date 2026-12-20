@@ -1,9 +1,11 @@
+import { canonicalJson } from "../core";
 import {
   blankValue,
   type CandidateFact,
   type ContentGroup,
   type ContentNode,
   type EntryDefinition,
+  hasValue,
   newIdentity,
   type Resume,
   type VisualTemplate,
@@ -60,11 +62,51 @@ export function blankResume(
     ),
   };
 }
+/** A shared origin can identify a role. Employer names alone cannot. Null means explicitly ungrouped. */
+export function sharedFactContext(
+  nodes: ContentNode[],
+  origins: ReadonlyMap<string, CandidateFact>,
+): string | null | undefined {
+  let context: string | null | undefined;
+  for (const node of nodes) {
+    if (node.kind !== "field") continue;
+    for (const id of node.factIds) {
+      const fact = origins.get(id);
+      if (!fact) continue;
+      if (context !== undefined && context !== fact.contextId) return;
+      if (
+        ["employer", "role", "institution", "degree"].includes(node.key) &&
+        canonicalJson(fact.value) !== canonicalJson(node.value)
+      )
+        return;
+      context = fact.contextId;
+    }
+  }
+  return context;
+}
+
 export function cloneContent(node: ContentNode): ContentNode {
   return node.kind === "field"
     ? { ...structuredClone(node), id: newIdentity() }
-    : { ...structuredClone(node), id: newIdentity(), children: node.children.map(cloneContent) };
+    : { ...node, id: newIdentity(), children: node.children.map(cloneContent) };
 }
+
+/** Compare printable values across copies. Preserve the order of repeated fields. */
+export function contentValueKey(node: ContentNode) {
+  function comparable(item: ContentNode): unknown {
+    return [
+      item.key,
+      item.kind === "field"
+        ? item.value
+        : item.children
+            .filter(hasValue)
+            .toSorted((a, b) => a.key.localeCompare(b.key))
+            .map(comparable),
+    ];
+  }
+  return JSON.stringify(comparable(node));
+}
+
 export function contentFromFacts(facts: CandidateFact[], label: string): ContentGroup {
   return {
     kind: "group",
@@ -96,15 +138,19 @@ export function mapContent(
   id: string,
   update: (node: ContentNode) => ContentNode | null,
 ): ContentNode[] {
-  return nodes.flatMap((node) => {
+  // IDs are unique. Copy just the edited path so untouched subtrees can be reused.
+  for (const [index, node] of nodes.entries()) {
     if (node.id === id) {
       const next = update(node);
-      return next ? [next] : [];
+      if (next === node) return nodes;
+      return next ? nodes.with(index, next) : nodes.toSpliced(index, 1);
     }
-    return [
-      node.kind === "group" ? { ...node, children: mapContent(node.children, id, update) } : node,
-    ];
-  });
+    if (node.kind === "group") {
+      const children = mapContent(node.children, id, update);
+      if (children !== node.children) return nodes.with(index, { ...node, children });
+    }
+  }
+  return nodes;
 }
 export function moveSibling(
   nodes: ContentNode[],

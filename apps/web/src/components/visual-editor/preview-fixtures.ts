@@ -19,41 +19,81 @@ export function templatePreview(template: VisualTemplate, count: number): Resume
   const value = (
     key: string,
     label: string,
-    type: Exclude<FieldValue["kind"], "date"> | "date",
-    index: number,
+    type: FieldValue["kind"],
+    entry: number,
+    item: number,
+    definitionId: string,
   ): FieldValue => {
-    if (type === "date")
+    if (type === "date") {
+      const end = key.toLowerCase().includes("end");
+      const study = definitionId === "education";
+      if (!study && !entry && end) return { kind: type, value: { precision: "present" } };
+      const year = (study ? 2017 : 2023) - entry * 2;
       return {
         kind: type,
-        value: key.toLowerCase().includes("end")
-          ? { precision: "present" }
-          : { precision: "year", year: 2022 + index },
+        value: study
+          ? { precision: "year", year: end ? year + 2 : year }
+          : { precision: "month", year: end ? year + 2 : year, month: end ? 3 : 4 },
       };
+    }
     if (type === "number") return { kind: type, value: 3.8 };
     if (type === "boolean") return { kind: type, value: true };
-    if (type === "link")
+    if (type === "link") {
+      const name = ["Portfolio", "Projects", "Writing"][item] ?? label;
       return {
         kind: type,
         value:
           key === "email"
             ? { label: "maya@example.com", href: "mailto:maya@example.com" }
-            : { label: "Portfolio", href: "https://example.com" },
+            : { label: name, href: `https://example.com/${item}` },
       };
-    if (type === "skill") return { kind: type, value: index % 2 ? "Accessibility" : "TypeScript" };
-    const samples: Record<string, string> = {
-      name: "Maya Chen",
-      location: "Austin, TX",
-      email: "maya@example.com",
-      employer: index ? "Civic Tools" : "Northstar Studio",
-      role: "Software Engineer",
-      institution: index ? "Central Design Institute" : "Lakeside University",
-      degree: "B.S. Computer Science",
-      summary: "Software engineer building thoughtful tools for people and teams.",
-      highlights: index
-        ? "Connected customer workflows to a REST API."
-        : "Built accessible onboarding with React and TypeScript.",
-    };
-    return { kind: type, value: [{ text: samples[key] ?? `Sample ${label.toLowerCase()}` }] };
+    }
+    if (type === "skill")
+      return { kind: type, value: ["TypeScript", "React", "Accessibility"][item] ?? label };
+    const samples = new Map([
+      ["name", "Maya Chen"],
+      ["phone", "(512) 555-0138"],
+      ["location", ["Austin, TX", "Remote", "Denver, CO"][entry]],
+      ["employer", ["Northstar Studio", "Civic Tools", "Meadow Labs"][entry]],
+      ["role", ["Software Engineer", "Front-end Developer", "Engineering Intern"][entry]],
+      [
+        "institution",
+        ["Lakeside University", "Central Design Institute", "Oak Hill College"][entry],
+      ],
+      [
+        "degree",
+        [
+          "B.S. in Computer Science",
+          "Certificate in Interaction Design",
+          "Coursework in Mathematics",
+        ][entry],
+      ],
+      ["summary", "Software engineer building accessible tools for designers and product teams."],
+      [
+        "highlights",
+        [
+          "Built accessible onboarding with React and TypeScript.",
+          "Connected customer workflows to a REST API.",
+          "Reduced load time on the reporting dashboard by 40%.",
+          "Introduced automated tests for keyboard navigation.",
+          "Tested new features with teachers in three school districts.",
+          "Documented form patterns in a shared component library.",
+          "Built a scheduling prototype with the design team.",
+          "Developed charts for a community survey.",
+          "Wrote a guide to local development for new contributors.",
+        ][entry * 3 + item],
+      ],
+      [
+        "details",
+        [
+          "Studied human-computer interaction and distributed systems.",
+          "Led weekly workshops for the campus programming club.",
+          "Presented a capstone project on accessible navigation.",
+        ][(item + entry) % 3],
+      ],
+    ]);
+    const text = samples.get(key) ?? `Sample ${label.toLowerCase()}`;
+    return { kind: type, value: [{ text }] };
   };
   const group = (definitionId: string, key: string, path: string, index = 0): ContentGroup => {
     const definition = template.definitions.find((item) => item.id === definitionId);
@@ -73,7 +113,9 @@ export function templatePreview(template: VisualTemplate, count: number): Resume
                 field.key,
                 field.label,
                 field.type === "group" ? "text" : field.type,
-                field.repeat ? i : index,
+                index,
+                i,
+                definitionId,
               ),
             };
       }),

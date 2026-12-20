@@ -5,8 +5,9 @@ import {
   plainRichText,
   valueSpans,
 } from "@river/domain/workspace";
-import { useState } from "react";
-import { RichTextInput } from "./rich-text";
+import { lazy, Suspense, useState } from "react";
+
+const RichTextInput = lazy(async () => ({ default: (await import("./rich-text")).RichTextInput }));
 export const inputClass =
   "w-full rounded border bg-background px-3 py-2 text-sm outline-none focus:border-primary focus:ring-1 focus:ring-primary";
 export function ValueInput({
@@ -22,11 +23,13 @@ export function ValueInput({
     case "text":
     case "bullet":
       return (
-        <RichTextInput
-          value={value.value ?? []}
-          label={label}
-          onChange={(spans) => onChange({ ...value, value: spans })}
-        />
+        <Suspense fallback={<p role="status">Loading text editor…</p>}>
+          <RichTextInput
+            value={value.value ?? []}
+            label={label}
+            onChange={(spans) => onChange({ ...value, value: spans })}
+          />
+        </Suspense>
       );
     case "skill":
       return (
@@ -111,6 +114,20 @@ export function ValueInput({
       );
   }
 }
+export function parseDateInput(text: string) {
+  if (!text.trim()) return null;
+  if (text.trim().toLowerCase() === "present") return { precision: "present" as const };
+  if (!/^\d{4}(-\d{1,2}){0,2}$/.test(text.trim())) throw Error("Invalid date");
+  const parts = text.trim().split("-").map(Number);
+  return dateValueSchema.parse(
+    parts.length === 1
+      ? { precision: "year", year: parts[0] }
+      : parts.length === 2
+        ? { precision: "month", year: parts[0], month: parts[1] }
+        : { precision: "day", year: parts[0], month: parts[1], day: parts[2] },
+  );
+}
+
 function DateInput({
   value,
   onChange,
@@ -121,18 +138,6 @@ function DateInput({
   label: string;
 }) {
   const [draft, setDraft] = useState(value.value ? formatDate(value.value, "numeric") : "");
-  const parse = (text: string) => {
-    if (!text.trim()) return null;
-    if (text.trim().toLowerCase() === "present") return { precision: "present" as const };
-    const parts = text.split("-").map(Number);
-    return dateValueSchema.parse(
-      parts.length === 1
-        ? { precision: "year", year: parts[0] }
-        : parts.length === 2
-          ? { precision: "month", year: parts[0], month: parts[1] }
-          : { precision: "day", year: parts[0], month: parts[1], day: parts[2] },
-    );
-  };
   return (
     <input
       className={inputClass}
@@ -142,7 +147,7 @@ function DateInput({
       onChange={(event) => {
         setDraft(event.target.value);
         try {
-          parse(event.target.value);
+          parseDateInput(event.target.value);
           event.target.setCustomValidity("");
         } catch {
           event.target.setCustomValidity("Enter a valid year, month, full date, or Present.");
@@ -150,7 +155,7 @@ function DateInput({
       }}
       onBlur={(event) => {
         try {
-          onChange({ kind: "date", value: parse(event.target.value) });
+          onChange({ kind: "date", value: parseDateInput(event.target.value) });
         } catch {
           event.target.reportValidity();
         }

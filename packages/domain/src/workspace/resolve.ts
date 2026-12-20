@@ -2,12 +2,14 @@ import {
   type ContentNode,
   type DateValue,
   type FieldValue,
+  hasValue,
   type LayoutNode,
   populated,
   type Resume,
   type RichText,
   type TemplateField,
   type VisualStyle,
+  type VisualTemplate,
 } from "./model";
 
 const months = [
@@ -79,9 +81,8 @@ const printable = (node: ResolvedNode): boolean =>
   node.kind === "text"
     ? node.spans.some((span) => span.text.length > 0)
     : node.children.some(printable);
-/** This is the single authority for printable content and reading order. Editor placeholders never print. */
-export function resolveDocument(resume: Resume, placeholders = false): ResolvedDocument {
-  const template = resume.template.document;
+/** Use the same field order, formatting and missing-value rules for previews and complete documents. */
+export function contentResolver(template: VisualTemplate, placeholders = false) {
   const definitions = new Map(
     template.definitions.map((definition) => [definition.id, definition]),
   );
@@ -89,7 +90,7 @@ export function resolveDocument(resume: Resume, placeholders = false): ResolvedD
   const resolveGroup = (
     group: ContentNode,
     definitionId: string,
-    depth: number,
+    depth = 0,
   ): ResolvedNode | null => {
     const definition = definitions.get(definitionId);
     if (!definition || group.kind !== "group" || depth > 8) return null;
@@ -108,18 +109,20 @@ export function resolveDocument(resume: Resume, placeholders = false): ResolvedD
           return result ? [result] : [];
         });
         if (node.kind === "row" && node.separator && children.length > 1) {
+          // Keep a hidden separator slot when editing. First/last character changes must
+          // not remount a neighboring field and reset its caret.
           let populatedBefore = false;
           children = children.flatMap((child, i) => {
             const include = printable(child),
               separate = include && populatedBefore;
             populatedBefore ||= include;
-            return separate
+            return separate || (placeholders && i > 0)
               ? [
                   {
                     ...base,
                     id: `${base.id}:separator:${i}`,
                     kind: "text" as const,
-                    spans: [{ text: node.separator ?? "" }],
+                    spans: separate ? [{ text: node.separator ?? "" }] : [],
                     style: { grow: 0 },
                   },
                   child,
@@ -134,17 +137,15 @@ export function resolveDocument(resume: Resume, placeholders = false): ResolvedD
       if (node.kind === "literal") {
         const visible =
           !node.whenField ||
-          group.children.some(
-            (child) => child.key === node.whenField && hasPopulatedContent(child),
-          );
-        return visible && node.text
-          ? { ...base, kind: "text", spans: [{ text: node.text }] }
+          group.children.some((child) => child.key === node.whenField && hasValue(child));
+        return (visible || placeholders) && node.text
+          ? { ...base, kind: "text", spans: visible ? [{ text: node.text }] : [] }
           : null;
       }
       const field = definition.fields.find((field) => field.key === node.fieldKey);
       if (!field) return null;
       const values = group.children.filter((child) => child.key === field.key);
-      if (field.required && !values.some(hasPopulatedContent))
+      if (field.required && !values.some(hasValue))
         warnings.push(`${definition.label}: ${field.label} is empty.`);
       if (field.type === "group") {
         const children = values.flatMap((value) => {
@@ -197,24 +198,29 @@ export function resolveDocument(resume: Resume, placeholders = false): ResolvedD
               }
             : null)
         );
-      let populatedBefore = false;
-      const spaced = field.separator
-        ? children.flatMap((child, i) => {
-            const include = printable(child),
-              separate = include && populatedBefore;
-            populatedBefore ||= include;
-            return separate
-              ? [
-                  {
-                    ...base,
-                    id: `${base.id}:item-separator:${i}`,
-                    kind: "text" as const,
-                    style: { grow: 0 },
-                    spans: [{ text: field.separator ?? "" }],
-                  },
-                  child,
-                ]
-              : [child];
+      // Wrap a list item and its trailing separator as one unit on both the canvas and PDF.
+      // Keep each wrapper stable when a neighboring field becomes empty during an edit.
+      const separator = field.separator.replaceAll(" ", "\u00a0");
+      const last = separator ? children.findLastIndex(printable) : -1;
+      const spaced = separator
+        ? children.map((child, i): ResolvedNode => {
+            if (i === children.length - 1) return child;
+            return {
+              ...base,
+              id: `${child.id}:item`,
+              kind: "row",
+              style: {},
+              children: [
+                child,
+                {
+                  ...base,
+                  id: `${child.id}:separator`,
+                  kind: "text",
+                  style: { grow: 0 },
+                  spans: i < last && printable(child) ? [{ text: separator }] : [],
+                },
+              ],
+            };
           })
         : children;
       return spaced.length || placeholders
@@ -229,9 +235,15 @@ export function resolveDocument(resume: Resume, placeholders = false): ResolvedD
     };
     return resolve(definition.layout);
   };
+  return { resolveGroup, warnings };
+}
+
+export function resolveDocument(resume: Resume, placeholders = false): ResolvedDocument {
+  const template = resume.template.document;
+  const { resolveGroup, warnings } = contentResolver(template, placeholders);
   const children = resume.sections.flatMap((section) => {
     const binding = template.sections.find((item) => item.key === section.key);
-    const resolved = binding && resolveGroup(section, binding.definitionId, 0);
+    const resolved = binding && resolveGroup(section, binding.definitionId);
     if (!binding) warnings.push(`${section.label} is retained without a template binding.`);
     return resolved ? [resolved] : [];
   });
@@ -247,14 +259,13 @@ export function resolveDocument(resume: Resume, placeholders = false): ResolvedD
     warnings,
   };
 }
-/** Compare normalized streams, preserving order and repetitions. No silent truncation allowance. */
-export function validateRenderedText(expected: string[], actual: string) {
-  const normalize = (value: string) => value.normalize("NFKC").replace(/[\s\u00ad]/gu, "");
-  const wanted = normalize(expected.join(""));
-  const received = normalize(actual);
-  return { ok: wanted === received, expectedLength: wanted.length, actualLength: received.length };
+export function normalizedPdfText(value: string) {
+  return value.normalize("NFKC").replace(/[\s\u00ad]/gu, "");
 }
 
-function hasPopulatedContent(node: ContentNode): boolean {
-  return node.kind === "field" ? populated(node.value) : node.children.some(hasPopulatedContent);
+/** Compare normalized streams, preserving order and repetitions. No silent truncation allowance. */
+export function validateRenderedText(expected: string[], actual: string) {
+  const wanted = normalizedPdfText(expected.join(""));
+  const received = normalizedPdfText(actual);
+  return { ok: wanted === received, expectedLength: wanted.length, actualLength: received.length };
 }

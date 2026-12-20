@@ -25,11 +25,10 @@ export function createWorkspaceExportRepository(db: Database) {
       return db
         .select({
           id: exports.id,
-          versionId: exports.versionId,
-          metadata: exports.metadata,
+          pages: sql<number>`json_extract(${exports.metadata}, '$.pages')`,
+          byteLength: sql<number>`json_extract(${exports.metadata}, '$.byteLength')`,
           state: exports.state,
           createdAt: exports.createdAt,
-          completedAt: exports.completedAt,
         })
         .from(exports)
         .innerJoin(records, eq(records.id, exports.versionId))

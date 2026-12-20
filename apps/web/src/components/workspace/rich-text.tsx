@@ -2,6 +2,7 @@ import { type RichText, safeLinkSchema } from "@river/domain/workspace";
 import { Extension, type JSONContent, Mark, mergeAttributes, Node } from "@tiptap/core";
 import { history, redo, undo } from "@tiptap/pm/history";
 import { keymap } from "@tiptap/pm/keymap";
+import type { Transaction } from "@tiptap/pm/state";
 import { EditorContent, useEditor } from "@tiptap/react";
 import { useEffect, useRef } from "react";
 import { Button } from "~/components/ui/button";
@@ -46,6 +47,12 @@ export const proseExtensions = [
   }),
   Extension.create({
     name: "proseHistory",
+    addKeyboardShortcuts() {
+      return {
+        "Mod-b": () => this.editor.commands.toggleMark("bold"),
+        "Mod-i": () => this.editor.commands.toggleMark("italic"),
+      };
+    },
     addProseMirrorPlugins: () => [
       history(),
       keymap({ "Mod-z": undo, "Mod-Shift-z": redo, "Mod-y": redo }),
@@ -87,38 +94,36 @@ export function jsonToSpans(json: JSONContent): RichText {
     ...jsonToSpans(child),
   ]);
 }
-export function RichTextInput({
+type TextProps = {
+  value: RichText;
+  onChange: (value: RichText, transaction: Transaction) => void;
+  label?: string;
+};
+
+export function useRichTextEditor({
   value,
   onChange,
   label = "Value",
-  compact = false,
-  autofocus = false,
-}: {
-  value: RichText;
-  onChange: (value: RichText) => void;
-  label?: string;
-  compact?: boolean;
-  autofocus?: boolean;
-}) {
+  inline = false,
+}: TextProps & { inline?: boolean }) {
   const callback = useRef(onChange);
   callback.current = onChange;
   const editor = useEditor({
     extensions: proseExtensions,
-    immediatelyRender: false,
+    // Inline editors only mount on the client, in response to an editing gesture.
+    immediatelyRender: inline,
     content: { type: "doc", content: [{ type: "paragraph", content: spansToJson(value) }] },
     editorProps: {
       attributes: {
-        class: compact ? "min-h-6 p-1 outline-none" : "min-h-24 p-3 outline-none",
+        class: inline ? "visual-text-input" : "min-h-24 p-3 outline-none",
         role: "textbox",
         "aria-label": label,
         "aria-multiline": "true",
       },
     },
-    onUpdate: ({ editor }) => callback.current(jsonToSpans(editor.getJSON())),
+    onUpdate: ({ editor, transaction }) =>
+      callback.current(jsonToSpans(editor.getJSON()), transaction),
   });
-  useEffect(() => {
-    if (editor && autofocus) editor.commands.focus("end");
-  }, [editor, autofocus]);
   useEffect(() => {
     if (editor && JSON.stringify(jsonToSpans(editor.getJSON())) !== JSON.stringify(value))
       editor.commands.setContent(
@@ -126,6 +131,11 @@ export function RichTextInput({
         { emitUpdate: false },
       );
   }, [editor, value]);
+  return editor;
+}
+
+export function RichTextInput(props: TextProps) {
+  const editor = useRichTextEditor(props);
   return (
     <div className="rounded border">
       <div className="flex gap-1 border-b p-1">

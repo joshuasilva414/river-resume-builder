@@ -18,7 +18,9 @@ Visual templates define typed fields, reusable entry structures, hierarchy, rows
 
 Résumés capture a template version and optional job description. Applying template changes or switching templates requires explicit mapping. Compatible keys/types match automatically; unused values remain stored. Changes retain entry counts and values. Template controls are locked during résumé editing.
 
-The desktop editor uses single-click selection, double-click/Enter/F2 editing, Escape to finish, scoped sibling dragging, a drag preview and blue insertion marker, keyboard move controls, breadcrumbs, template area selection, blank-entry plus buttons, Delete/Backspace, and Command/Control undo/redo. Removing a template container unwraps its contents.
+On desktop, a single click selects a populated block or starts an empty field. Double-click, Enter, and F2 edit populated fields in place. Formatting controls float outside the page layout. Tab moves between fields. Enter splits a bullet or skill. Escape finishes editing. The editor supports scoped sibling dragging with a preview and insertion marker, keyboard move controls, block duplication, breadcrumbs, template area selection, blank-entry plus buttons, Delete/Backspace, and Command/Control undo/redo. Removing a template container unwraps its contents.
+
+Suggest a draft offers a local, editable selection from saved content and facts for empty standard sections. It can use job picks and local relevance ranking. Users review the proposed entries and PDF before applying the selection in one undoable change. Saved sources and existing writing stay intact.
 
 Autosave accepts incomplete drafts, detects revision conflicts, and retains recoverable browser edits. Undo is session-local. Named versions and export snapshots are immutable. Restoring a version creates a draft revision. Smaller screens browse saved material and download retained PDFs.
 
@@ -35,6 +37,8 @@ Optional résumé and template scorecards reuse the scoring provider, quotas, li
 One resolver controls binding, formatting, missing values, labels, and reading order for the editable projection and React PDF. Measurements use points and supported styles. Matching static font variants are bundled. A browser worker generates PDFs; stale results are discarded and the last successful preview is retained. The PDF preview shows actual pagination; the canvas is an approximation.
 
 PDF.js checks rendered text completeness and order. Missing-field/layout warnings permit export. Rendering failures or detected text loss prevent reporting success. Export freezes inputs, retains exact PDF bytes and metadata in private storage, and completes only after archival succeeds. Failed uploads retain the blob for retry in the active tab.
+
+Page fit is opt-in and uses the generated PDF. It updates after an editing pause and links pages to editable fields. A selection within one verified PDF field can reopen that field for editing. Named versions support comparison before restoration.
 
 ## Cutover and boundaries
 
